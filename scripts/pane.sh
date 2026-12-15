@@ -208,6 +208,10 @@ else
     fi
     [[ "$target_origin" == "[cancel]" || -z "$target_origin" ]] && exit
     if [[ "$action" == "switch" ]]; then
+        # [cancel] is a row like any other in the list, but it is not a pane:
+        # enter on it must not reach tmux as a target. Anything whose field 1
+        # is not a pane target (".<index>" suffix) is decoration — leave.
+        [[ "$target" =~ \.[0-9]+$ ]] || exit 0
         zoom_active=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG '#{window_zoomed_flag}')
         echo "$target" | sed -E 's/:.*//g' | xargs -I{} tmux switch-client $TMUX_FZF_CLIENT_ARG -t {}
         echo "$target" | sed -E 's/\..*//g' | xargs -I{} tmux select-window -t {}
@@ -238,7 +242,9 @@ else
         target_swap=$(echo "$target_swap_origin" | sed 's/: .*//')
         tmux swap-pane -s "$target" -t "$target_swap"
     elif [[ "$action" == "join" ]]; then
-        echo "$target" | sort -r | xargs -I{} tmux move-pane -s {}
+        # Keep only pane targets: [cancel] is not somewhere to move a pane
+        # to, and when it was the only pick move-pane must not run at all.
+        printf '%s\n' "$target" | grep -E '\.[0-9]+$' | sort -r | xargs -I{} tmux move-pane -s {}
     elif [[ "$action" == "break" ]]; then
         cur_ses=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG | sed -e 's/^.//' -e 's/].*//')
         last_win_num=$(tmux list-windows | sort -nr | head -1 | sed 's/:.*//')

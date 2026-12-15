@@ -47,6 +47,8 @@ stub_tmux() { # stub_tmux — panes for the pane picker (rich rows; ids %0-%5,
     cat > "$STUB_BIN/tmux" <<STUB
 #!/usr/bin/env bash
 sep=$'\x1f'
+# Every call is logged so a case can assert what the picker actually ran.
+printf '%s\n' "\$*" >> "\${STUB_TMUX_LOG:-/dev/null}"
 case "\$1" in
   -V) echo "tmux 3.5a" ;;
   display-message)
@@ -119,7 +121,11 @@ cat > "\$stdin_copy"
     echo "== STDIN"
     cat "\$stdin_copy"
 } > "$1"
-sed -n "${2:-1}p" "\$stdin_copy"
+if [ -n "\${STUB_FZF_PICK_GREP-}" ]; then
+    grep -m1 "\$STUB_FZF_PICK_GREP" "\$stdin_copy"
+else
+    sed -n "${2:-1}p" "\$stdin_copy"
+fi
 rm -f "\$stdin_copy"
 STUB
     chmod +x "$STUB_BIN/fzf"

@@ -387,4 +387,29 @@ grep -q 'every(0)' <<< "$ARGV21" \
     || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a zero interval freezes the spinner"; }
 assert_contains "the board still refreshes while frozen" "every(2):reload(" "$ARGV21"
 
+# [cancel] is a row like any other in the tree, but it is not a pane: enter
+# on it must not reach tmux as a target — no switch-client, no move-pane.
+export STUB_TMUX_LOG="$SANDBOX/tmux.log"
+: > "$STUB_TMUX_LOG"
+stub_fzf_pick "$SANDBOX/fzf-dump-22"
+STUB_FZF_PICK_GREP='^\[cancel\]' "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+grep -q 'switch-client' "$STUB_TMUX_LOG" \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL enter on [cancel] called switch-client"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   enter on [cancel] leaves switch alone"; }
+: > "$STUB_TMUX_LOG"
+stub_fzf_pick "$SANDBOX/fzf-dump-23"
+STUB_FZF_PICK_GREP='^\[cancel\]' "$PWD/scripts/pane.sh" join >/dev/null 2>&1
+grep -q 'move-pane' "$STUB_TMUX_LOG" \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL join on [cancel] called move-pane"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   join on [cancel] leaves move-pane alone"; }
+# A real row still acts: the default pick (line 1, a session row) carries a
+# pane target, so the switch chain must run.
+: > "$STUB_TMUX_LOG"
+stub_fzf_pick "$SANDBOX/fzf-dump-24"
+"$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+TMUX_LOG_CONTENT=$(cat "$STUB_TMUX_LOG")
+assert_contains "a real row still switches" "switch-client" "$TMUX_LOG_CONTENT"
+assert_contains "a real row still selects the pane" "select-pane" "$TMUX_LOG_CONTENT"
+unset STUB_TMUX_LOG
+
 finish "pane.t.sh"
