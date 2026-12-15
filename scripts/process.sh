@@ -20,8 +20,8 @@ header=$(echo "$content_raw" | head -n 1)
 content=$(echo "$content_raw" | sed 1d)
 ps_selected=$(printf "[cancel]\n$content" | fzf --header "$header")
 [[ "$ps_selected" == "[cancel]" || -z "$ps_selected" ]] && exit
-pid=$(echo "$ps_selected" | awk -F ' ' '{print $2}')
-user=$(echo "$ps_selected" | awk -F ' ' '{print $1}')
+# ps aux line: USER PID %CPU ... — one builtin read instead of two awk forks
+read -r user pid _rest <<< "$ps_selected"
 _kill() { #{{{ _kill SIG PID USER
     if [[ "$3" == "$(whoami)" ]]; then
         kill -s $1 $2
@@ -33,30 +33,33 @@ _kill() { #{{{ _kill SIG PID USER
         fi
     fi
 } #}}}
-if [[ "$action" == "display" ]]; then
-    # htop takes -p on both Linux and macOS; only the top fallback needs the
-    # platform-specific flag (Linux: -p, BSD/macOS: -pid).
-    if [ -x "$(command -v htop)" ]; then
-        tmux split-window -v -l 50% -b -c '#{pane_current_path}' "htop -p $pid"
-    elif [[ "$(uname)" == "Linux" ]]; then
-        tmux split-window -v -l 50% -b -c '#{pane_current_path}' "top -p $pid"
-    else
-        tmux split-window -v -l 50% -b -c '#{pane_current_path}' "top -pid $pid"
-    fi
-elif [[ "$action" == "tree" ]]; then
-    pstree -p "$pid"
-elif [[ "$action" == "terminate" ]]; then
-    _kill TERM $pid $user
-elif [[ "$action" == "kill" ]]; then
-    _kill KILL $pid $user
-elif [[ "$action" == "interrupt" ]]; then
-    _kill INT $pid $user
-elif [[ "$action" == "continue" ]]; then
-    _kill CONT $pid $user
-elif [[ "$action" == "stop" ]]; then
-    _kill STOP $pid $user
-elif [[ "$action" == "quit" ]]; then
-    _kill QUIT $pid $user
-elif [[ "$action" == "hangup" ]]; then
-    _kill HUP $pid $user
-fi
+case "$action" in
+    display)
+        # htop takes -p on both Linux and macOS; only the top fallback needs
+        # the platform-specific flag (Linux: -p, BSD/macOS: -pid).
+        if [ -x "$(command -v htop)" ]; then
+            tmux split-window -v -l 50% -b -c '#{pane_current_path}' "htop -p $pid"
+        elif [[ "$(uname)" == "Linux" ]]; then
+            tmux split-window -v -l 50% -b -c '#{pane_current_path}' "top -p $pid"
+        else
+            tmux split-window -v -l 50% -b -c '#{pane_current_path}' "top -pid $pid"
+        fi
+        ;;
+    tree)
+        pstree -p "$pid"
+        ;;
+    *)
+        # the signal actions differ only in the signal: one map, one call
+        case "$action" in
+            terminate) sig=TERM ;;
+            kill)      sig=KILL ;;
+            interrupt) sig=INT ;;
+            continue)  sig=CONT ;;
+            stop)      sig=STOP ;;
+            quit)      sig=QUIT ;;
+            hangup)    sig=HUP ;;
+            *)         exit 0 ;;
+        esac
+        _kill "$sig" "$pid" "$user"
+        ;;
+esac

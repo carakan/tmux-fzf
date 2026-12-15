@@ -30,7 +30,10 @@ fi
 # fzf version gates: the live board needs the timer event (0.73), the
 # identity tracking that keeps the cursor on the same pane across a reload
 # needs --id-nth (0.71). Older fzf keeps the static tree.
-fzf_version=$(fzf --version 2>/dev/null | head -1 | awk '{print $1}')
+# one builtin read instead of fzf | head | awk: the first word of the version
+# line is the version. No fzf at all leaves it empty, which the numeric
+# guards below already fold to 0.
+read -r fzf_version _ < <(fzf --version 2>/dev/null)
 fzf_major=${fzf_version%%.*}
 fzf_minor=${fzf_version#*.}
 fzf_minor=${fzf_minor%%.*}

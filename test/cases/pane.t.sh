@@ -244,6 +244,11 @@ assert_contains "cancel row renders as an action" "$sep$(printf '\033[2;3m[cance
 printf '%s\n' "$STDIN12" | cut -d"$sep" -f1 | grep -qx "\[cancel\]" \
     && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   cancel target stays clean"; } \
     || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL cancel target carries styling"; }
+# …and only the states on screen: nothing waits, asks or is parked here, so
+# those glyphs must not appear in the header either
+grep -q '⏳\|❓\|⏸' <<< "$ARGV12" \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL legend shows a state that is not on screen"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   legend shows only states on screen"; }
 
 # Agent behind a shell: the pane root is the shell, claude is its child. The
 # pane still reads "claude", and the subprocess list starts at the agent —
@@ -415,5 +420,59 @@ TMUX_LOG_CONTENT=$(cat "$STUB_TMUX_LOG")
 assert_contains "a real row still switches" "switch-client" "$TMUX_LOG_CONTENT"
 assert_contains "a real row still selects the pane" "select-pane" "$TMUX_LOG_CONTENT"
 unset STUB_TMUX_LOG
+
+# Field 3 contract: every row carries its pane's id (%N) as field 3 — that
+# is what --id-nth=3 tracks across a reload and what the MRU record reads
+# back off the picked row. The cancel row carries the literal "cancel".
+# Tree and picks list must both hold the contract, or the joins break.
+stub_fzf_pick "$SANDBOX/fzf-dump-25"
+"$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+STDIN25=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-25" | sed 1d)
+field3_ok() { # field3_ok <rendered-list> — every row's field 3 is %N or cancel
+    printf '%s\n' "$1" | awk -F"$sep" '
+        $3 == "cancel" { next }
+        $3 !~ /^%[0-9]+$/ { bad++ }
+        END { exit bad ? 1 : 0 }'
+}
+field3_ok "$STDIN25" \
+    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   tree rows carry pane ids in field 3"; } \
+    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL tree row field 3 is not a pane id"; }
+PICKS25=$("$PWD/scripts/.pane-render" auto "claude" 2>/dev/null)
+field3_ok "$PICKS25" \
+    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   picks rows carry pane ids in field 3"; } \
+    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL picks row field 3 is not a pane id"; }
+
+# The MRU records pane ids only: enter on [cancel] exits before the record,
+# so the file keeps its previous content. The id must be one the stub tmux
+# lists — pane.sh prunes dead panes from the log on every open.
+printf '%%4\n' > "$XDG_CACHE_HOME/tmux-fzf-pane-mru"
+stub_fzf_pick "$SANDBOX/fzf-dump-26"
+STUB_FZF_PICK_GREP='^\[cancel\]' "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+assert_eq "cancel records no MRU entry" "%4" "$(tail -1 "$XDG_CACHE_HOME/tmux-fzf-pane-mru")"
+
+# The tick and the cache: a tick re-renders the cached list with the spinner
+# moved on and never touches tmux; an auto render serves the cache while it
+# is fresh and recomputes once the stamp goes stale.
+export TMUX_FZF_PANE_CACHE="$SANDBOX/cache-tick"
+mkdir -p "$TMUX_FZF_PANE_CACHE"
+export STUB_TMUX_LOG="$SANDBOX/tick.log"
+"$PWD/scripts/.pane-render" refresh >/dev/null 2>&1
+: > "$STUB_TMUX_LOG"
+"$PWD/scripts/.pane-render" tick "" >/dev/null 2>&1
+[[ -s "$STUB_TMUX_LOG" ]] \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a tick called tmux"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a tick re-renders from the cache alone"; }
+: > "$STUB_TMUX_LOG"
+"$PWD/scripts/.pane-render" auto >/dev/null 2>&1
+[[ -s "$STUB_TMUX_LOG" ]] \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a fresh cache still called tmux"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a fresh cache is served without tmux"; }
+echo 0 > "$TMUX_FZF_PANE_CACHE/stamp"
+: > "$STUB_TMUX_LOG"
+"$PWD/scripts/.pane-render" auto >/dev/null 2>&1
+[[ -s "$STUB_TMUX_LOG" ]] \
+    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a stale cache recomputes"; } \
+    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL a stale cache was served from cache"; }
+unset STUB_TMUX_LOG TMUX_FZF_PANE_CACHE
 
 finish "pane.t.sh"
