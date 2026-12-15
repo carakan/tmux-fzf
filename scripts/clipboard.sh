@@ -19,21 +19,33 @@ if [[ "$action" == "system" ]]; then
     contents=$'[cancel]\n'
     index=0
     while [ "$index" -lt "$item_numbers" ]; do
-        _content="$(copyq read ${index} | tr '\n' ' ' | tr '\\n' ' ')"
+        _content=$(copyq read "$index")
+        _content=${_content//$'\n'/ }   # flatten to one line in bash —
+        _content=${_content//\\n/ }     # two tr forks per entry is too many
         contents+="copy${index}: ${_content}"$'\n'
         index=$((index + 1))
     done
     # The preview command goes to fzf as a single argument — fzf runs it in a
     # shell itself, no eval here.
-    copyq_index=$(printf '%s' "$contents" | fzf --header 'Select clipboard history. Press TAB to mark multiple items.' \
-        --preview "echo {} | sed -e 's/^copy//' -e 's/: .*//' | xargs -I{} copyq read {}" \
-        | sed -e 's/^copy//' -e 's/: .*//')
-    [[ "$copyq_index" == "[cancel]" || -z "$copyq_index" ]] && exit
-    echo "$copyq_index" | xargs -I{} sh -c 'tmux set-buffer -b _temp_tmux_fzf "$(copyq read {})" && tmux paste-buffer -b _temp_tmux_fzf && tmux delete-buffer -b _temp_tmux_fzf'
+    copyq_pick=$(printf '%s' "$contents" | fzf --header 'Select clipboard history. Press TAB to mark multiple items.' \
+        --preview "copyq read \"\$(echo \"{}\" | sed -e 's/^copy//' -e 's/: .*//')\"")
+    [[ "$copyq_pick" == "[cancel]" || -z "$copyq_pick" ]] && exit
+    # per-line bash strips, not a sed fork; TAB-marked picks paste in order
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        idx=${line#copy}
+        idx=${idx%%: *}
+        [ "$idx" = "$line" ] && continue   # no "copyN: " prefix -> not an entry
+        tmux set-buffer -b _temp_tmux_fzf "$(copyq read "$idx")" &&
+            tmux paste-buffer -b _temp_tmux_fzf &&
+            tmux delete-buffer -b _temp_tmux_fzf
+    done <<< "$copyq_pick"
 elif [[ "$action" == "buffer" ]]; then
     selected_buffer=$(tmux list-buffers | sed -e 's/:.*bytes//' -e '1s/^/[cancel]\n/' -e 's/: "/: /' -e 's/"$//' | fzf --header 'Select clipboard history. Press TAB to mark multiple items.' \
-        --preview "echo {} | sed -e 's/\[cancel\]//' -e 's/:.*$//' | head -1 | xargs tmux show-buffer -b" \
-        | sed 's/:.*$//')
+        --preview "tmux show-buffer -b \"\$(echo \"{}\" | sed -e 's/\[cancel\]//' -e 's/:.*//')\"")
     [[ "$selected_buffer" == "[cancel]" || -z "$selected_buffer" ]] && exit
-    echo "$selected_buffer" | xargs -I{} sh -c 'tmux paste-buffer -b {}'
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        tmux paste-buffer -b "${line%%:*}"
+    done <<< "$selected_buffer"
 fi

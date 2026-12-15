@@ -46,7 +46,11 @@ else
     fi
     if [[ "$action" != "switch" ]]; then
         target_origin=$(printf "[current]\n%s\n[cancel]" "$windows" | fzf "${fzf_header[@]}" "${TMUX_FZF_PREVIEW_OPTIONS[@]}")
-        target_origin=${target_origin/\[current\]/$current_window_origin}
+        # prefix splice: & in a window name is the matched text in both sed
+        # and ${var/pat/repl}
+        if [[ "$target_origin" == "[current]"* ]]; then
+            target_origin="$current_window_origin${target_origin#\[current\]}"
+        fi
     else
         if [[ -z "$TMUX_FZF_SWITCH_CURRENT" ]]; then
             windows=$(echo "$windows" | grep -v "^$current_window")

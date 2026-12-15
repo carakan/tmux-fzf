@@ -18,14 +18,17 @@ target=$(printf "%s\n[cancel]" "$front_end_list" | fzf)
 # . or / could pick the wrong command), and the line after it is the command
 menu_cmd=$(echo -e "$tmux_fzf_menu_origin" | awk -v t="$target" '$0 == t { if ((getline) > 0) print; exit }')
 
-if [[ -z "$TMUX_FZF_MENU_POPUP" ]]; then
-    printf '%s\n' "$menu_cmd" | xargs -I{} tmux -c {}
-else
-    printf '%s\n' "$menu_cmd" |
-        xargs -I{} tmux popup \
+# menu_cmd is exactly one line (the awk getline above); xargs -I{} only ever
+# passed that single line as one argument — call it directly
+if [[ -n "$menu_cmd" ]]; then
+    if [[ -z "$TMUX_FZF_MENU_POPUP" ]]; then
+        tmux -c "$menu_cmd"
+    else
+        tmux popup \
             -xC \
             -yC \
             -w"${TMUX_FZF_MENU_POPUP_WIDTH:-50%}" \
             -h"${TMUX_FZF_MENU_POPUP_HEIGHT:-50%}" \
-            {} || true
+            "$menu_cmd" || true
+    fi
 fi

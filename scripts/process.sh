@@ -16,8 +16,9 @@ fi
 [[ "$action" == "[cancel]" || -z "$action" ]] && exit
 
 content_raw="$(ps aux)"
-header=$(echo "$content_raw" | head -n 1)
-content=$(echo "$content_raw" | sed 1d)
+# bash strips, not head+sed — two fewer forks on every open
+header=${content_raw%%$'\n'*}
+content=${content_raw#*$'\n'}
 ps_selected=$(printf "[cancel]\n$content" | fzf --header "$header")
 [[ "$ps_selected" == "[cancel]" || -z "$ps_selected" ]] && exit
 # ps aux line: USER PID %CPU ... — one builtin read instead of two awk forks

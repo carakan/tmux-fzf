@@ -39,9 +39,12 @@ if [[ "$action" != "detach" ]]; then
         target_origin=$(printf "%s\n[cancel]" "$sessions" | fzf "${fzf_header[@]}" "${TMUX_FZF_PREVIEW_SESSION_OPTIONS[@]}")
     elif [[ "$action" != "new" ]]; then
         target_origin=$(printf "[current]\n%s\n[cancel]" "$sessions" | fzf "${fzf_header[@]}" "${TMUX_FZF_PREVIEW_SESSION_OPTIONS[@]}")
-        # bash replacement, not sed: a session name with / or & cannot break
-        # the delimiter, and the first occurrence is the only one that matters
-        target_origin="${target_origin/\[current\]/$current_session:}"
+        # prefix splice, not a pattern replacement: & in a session name is
+        # the matched text in BOTH sed and ${var/pat/repl}, so only a literal
+        # splice is immune
+        if [[ "$target_origin" == "[current]"* ]]; then
+            target_origin="$current_session:${target_origin#\[current\]}"
+        fi
     fi
     if [[ "$action" == "new" ]]; then
         # the ; chain runs switch-client only when new-session succeeds,
@@ -56,10 +59,12 @@ else
     tmux_attached_sessions=$(tmux list-sessions -F '#{session_name} #{session_attached}' |
         awk '$2 + 0 > 0 { print $1 }')
     sessions=$(printf '%s\n' "$sessions" | awk -v keep="$tmux_attached_sessions" '
-        BEGIN { n = split(keep, K, "\n"); for (i = 1; i <= n; i++) if (K[i] != "") k[K[i] ":"] = 1 }
+        BEGIN { n = split(keep, K, "\n"); for (i = 1; i <= n; i++) if (K[i] != "") k[K[i]] = 1 }
         { name = $0; sub(/:.*$/, "", name); if (name in k) print }')
     target_origin=$(printf "[current]\n%s\n[cancel]" "$sessions" | fzf --header 'Select target session(s). Press TAB to mark multiple items.' "${TMUX_FZF_PREVIEW_SESSION_OPTIONS[@]}")
-    target_origin="${target_origin/\[current\]/$current_session:}"
+    if [[ "$target_origin" == "[current]"* ]]; then
+        target_origin="$current_session:${target_origin#\[current\]}"
+    fi
 fi
 [[ "$target_origin" == "[cancel]" || -z "$target_origin" ]] && exit
 target=$(echo "$target_origin" | sed -e 's/:.*$//')
