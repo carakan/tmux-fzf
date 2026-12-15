@@ -29,11 +29,14 @@ if [[ "$action" == "link" || "$action" == "move" ]]; then
     # link-window and move-window differ only in the tmux subcommand: one
     # picker pass, then "$action"-window. (The old branches each computed a
     # last_win_num that nothing ever read.)
-    cur_ses=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG | sed -e 's/^.//' -e 's/].*//')
+    # the default display format is "[session] …" — strip it in bash
+    cur_ses=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG)
+    cur_ses="${cur_ses#\[}"
+    cur_ses="${cur_ses%%]*}"
     windows=$(echo "$windows" | grep -v "^$cur_ses")
     src_win_origin=$(printf "%s\n[cancel]" "$windows" | fzf --header 'Select source window.' "${TMUX_FZF_PREVIEW_OPTIONS[@]}")
     [[ "$src_win_origin" == "[cancel]" || -z "$src_win_origin" ]] && exit
-    src_win=$(echo "$src_win_origin" | sed 's/: .*//')
+    src_win="${src_win_origin%%: *}"
     tmux "$action"-window -a -s "$src_win" -t "$cur_ses"
 else
     if [[ "$action" == "kill" ]]; then
@@ -68,7 +71,7 @@ else
         windows=$(echo "$windows" | grep -v "^$target")
         target_swap_origin=$(printf "%s\n[cancel]" "$windows" | fzf --header 'Select another target window.' "${TMUX_FZF_PREVIEW_OPTIONS[@]}")
         [[ "$target_swap_origin" == "[cancel]" || -z "$target_swap_origin" ]] && exit
-        target_swap=$(echo "$target_swap_origin" | sed 's/: .*//')
+        target_swap="${target_swap_origin%%: *}"
         tmux swap-window -s "$target" -t "$target_swap"
     elif [[ "$action" == "switch" ]]; then
         switch_session=${target%%:*}

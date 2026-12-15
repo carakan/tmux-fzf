@@ -3,10 +3,14 @@
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$CURRENT_DIR/.envs"
 
-target=$(tmux list-keys | sed '1s/^/[cancel]\n/' | fzf --header 'Select a key binding.')
+# [cancel] on top without a sed fork: the list goes through a variable
+keys=$(tmux list-keys)
+target=$(printf '[cancel]\n%s\n' "$keys" | fzf --header 'Select a key binding.')
 
 [[ "$target" == "[cancel]" || -z "$target" ]] && exit
-if [[ -n $(echo "$target" | grep -o "copy-mode") && -z $(echo "$target" | grep -o "prefix") ]]; then
+if [[ "$target" == *"copy-mode"* && "$target" != *"prefix"* ]]; then
     tmux copy-mode
 fi
-echo "$target" | awk '{ $1=$2=$3=$4=""; print $0 }' | sed 's/^ *//' | xargs tmux
+# one awk, not awk+sed: drop the first four list-keys fields ("bind-key -T
+# prefix KEY") and the leading spaces; xargs runs the remainder as a command
+printf '%s\n' "$target" | awk '{ $1=$2=$3=$4=""; sub(/^ +/, ""); print }' | xargs tmux

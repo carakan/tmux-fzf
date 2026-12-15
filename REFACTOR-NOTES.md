@@ -69,6 +69,39 @@ facts future edits should not re-derive.
     recorded`), `TMUX_FZF_SWITCH_CURRENT=1`, parked state, path styles
     (basename/full; fish is the default in the flat-list test).
 
+## Second pass (post-completion audit, 2026-12-15)
+
+A fresh audit of the hot paths found and cut the forks the first pass
+missed; suite stayed 91/91, and the awk/bracket-strip changes were smoke
+tested against real tmux:
+
+- **`.pane-render` `render_cached`** forked `cat` on *every keystroke*
+  (change:reload → auto → cached). Now a builtin `read -r -d ''` +
+  `printf '%s'` — the pattern `render_tick` already used.
+- **`pane.sh`**: legend/index `cat` → `$(< file)` (both already `-f`
+  guarded); the switch chain's three `sed | xargs` forks → parameter
+  expansion (`"${target%%:*}"`, `"${target%%.*}"`) + direct tmux calls;
+  `target_win`/`target_swap` seds → expansion; the break branch's
+  `display-message | sed` pair and `list-windows | sort | head | sed` →
+  bash strip + a max-index loop.
+- **`window.sh`**: the `[session]` strip sed pair → bash; `src_win` and
+  `target_swap` seds → `"${…%%: *}"`. (The multi-line `target=` sed in the
+  kill path stays: per-line semantics need it.)
+- **`session.sh`**: `[session]` strip → bash; both `[current]` seds →
+  `${target_origin/\[current\]/$current_session:}` — also fixes a latent
+  bug: a session name containing `/` or `&` broke the sed delimiter /
+  replacement. (The multi-line `target=` sed stays, same reason.)
+- **`.preview`** (runs on every cursor move): the flat-line `sed 's/: .*$//'`
+  → `"${1%%: *}"`; `xargs -I{} tmux capture-pane` → direct call.
+- **`keybinding.sh`**: `sed '1s/^/[cancel]\n/'` prepend → printf through a
+  variable; the two `grep -o` probes → `[[ == *… ]]`; `awk | sed | xargs`
+  → one awk (`sub(/^ +/, "")` folded in) + xargs.
+
+Deliberately kept: `session.sh:60` and `window.sh:54` multi-line `target=`
+seds (per-line cut semantics), the join `grep | sort | xargs` (multi-select),
+the window-kill `sort -r | while` (multi-select), `main.sh:11`'s sed (one
+fork, one launch).
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown

@@ -104,7 +104,7 @@ else
         # geometry (when the user did not pin one) fits the tree's height.
         tree="$("$CURRENT_DIR/.pane-render" refresh)"
         legend=""
-        [[ -f "$pane_cache/legend" ]] && legend="$(cat "$pane_cache/legend")"
+        [[ -f "$pane_cache/legend" ]] && legend="$(< "$pane_cache/legend")"
         tree_header='Select target pane.'
         [[ "$action" == "join" ]] && tree_header='Select target pane(s). Press TAB to mark multiple items.'
         [[ -n "$legend" ]] && tree_header="$tree_header"$'\n'"$legend"
@@ -113,7 +113,7 @@ else
         # current one — is marked in the tree; the picker opens with the
         # cursor on its row, so Enter goes straight back to it.
         cursor_row=0
-        [[ -f "$pane_cache/index" ]] && cursor_row="$(cat "$pane_cache/index" 2>/dev/null)"
+        [[ -f "$pane_cache/index" ]] && cursor_row="$(< "$pane_cache/index")"
         [[ "$cursor_row" =~ ^[0-9]+$ ]] || cursor_row=0
 
         # The popup geometry belongs to the plugin defaults in .envs: width
@@ -185,9 +185,11 @@ else
         # is not a pane target (".<index>" suffix) is decoration — leave.
         [[ "$target" =~ \.[0-9]+$ ]] || exit 0
         zoom_active=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG '#{window_zoomed_flag}')
-        echo "$target" | sed -E 's/:.*//g' | xargs -I{} tmux switch-client $TMUX_FZF_CLIENT_ARG -t {}
-        echo "$target" | sed -E 's/\..*//g' | xargs -I{} tmux select-window -t {}
-        echo "$target" | xargs -I{} tmux select-pane -t {}
+        # target is "S:W.P": bash parameter expansion replaces the three
+        # sed|xargs chains — the most-picked action should not fork four ways
+        tmux switch-client $TMUX_FZF_CLIENT_ARG -t "${target%%:*}"
+        tmux select-window -t "${target%%.*}"
+        tmux select-pane -t "$target"
         # Record the pick even when the hooks from main.tmux are not installed
         # (scripts invoked directly, e.g. a custom key binding). Recording is
         # an idempotent append, so a double call from both paths is harmless.
@@ -202,7 +204,7 @@ else
             [[ "$mru_id" =~ ^%[0-9]+$ ]] && "$CURRENT_DIR/mru.sh" record "$mru_id" >/dev/null 2>&1
         fi
         if [[ "$zoom_active" == "1" ]]; then
-            target_win=$(echo "$target" | sed -E 's/\..*//g')
+            target_win="${target%%.*}"
             target_win_zoomed=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG -t "$target_win" '#{window_zoomed_flag}')
             if [[ "$target_win_zoomed" == "0" ]]; then
                 tmux resize-pane -Z -t "$target"
@@ -214,15 +216,24 @@ else
         panes=$(echo "$panes" | grep -v "^$target")
         target_swap_origin=$(printf "%s\n[cancel]" "$panes" | fzf --header 'Select another target pane.' "${TMUX_FZF_PREVIEW_OPTIONS[@]}")
         [[ "$target_swap_origin" == "[cancel]" || -z "$target_swap_origin" ]] && exit
-        target_swap=$(echo "$target_swap_origin" | sed 's/: .*//')
+        target_swap="${target_swap_origin%%: *}"
         tmux swap-pane -s "$target" -t "$target_swap"
     elif [[ "$action" == "join" ]]; then
         # Keep only pane targets: [cancel] is not somewhere to move a pane
         # to, and when it was the only pick move-pane must not run at all.
         printf '%s\n' "$target" | grep -E '\.[0-9]+$' | sort -r | xargs -I{} tmux move-pane -s {}
     elif [[ "$action" == "break" ]]; then
-        cur_ses=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG | sed -e 's/^.//' -e 's/].*//')
-        last_win_num=$(tmux list-windows | sort -nr | head -1 | sed 's/:.*//')
+        # the default display format is "[session] …" — strip the decoration
+        # in bash instead of a sed pair
+        cur_ses=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG)
+        cur_ses="${cur_ses#\[}"
+        cur_ses="${cur_ses%%]*}"
+        # highest window index + 1, without the sort/head/sed forks
+        last_win_num=0
+        while IFS= read -r wline; do
+            wnum="${wline%%:*}"
+            [[ "$wnum" =~ ^[0-9]+$ ]] && (( wnum > last_win_num )) && last_win_num="$wnum"
+        done <<< "$(tmux list-windows)"
         ((last_win_num_after = last_win_num + 1))
         tmux break-pane -s "$target" -t "$cur_ses":"$last_win_num_after"
     fi

@@ -10,7 +10,10 @@ else
 fi
 
 if [[ -z "$TMUX_FZF_SWITCH_CURRENT" ]]; then
-    current_session=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG | sed -e 's/^\[//' -e 's/\].*//')
+    # the default display format is "[session] …" — strip it in bash
+    current_session=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG)
+    current_session="${current_session#\[}"
+    current_session="${current_session%%]*}"
     sessions=$(echo "$sessions" | grep -v "^$current_session: ")
 fi
 
@@ -36,7 +39,9 @@ if [[ "$action" != "detach" ]]; then
         target_origin=$(printf "%s\n[cancel]" "$sessions" | fzf "${fzf_header[@]}" "${TMUX_FZF_PREVIEW_SESSION_OPTIONS[@]}")
     elif [[ "$action" != "new" ]]; then
         target_origin=$(printf "[current]\n%s\n[cancel]" "$sessions" | fzf "${fzf_header[@]}" "${TMUX_FZF_PREVIEW_SESSION_OPTIONS[@]}")
-        target_origin=$(echo "$target_origin" | sed -E "s/\[current\]/$current_session:/")
+        # bash replacement, not sed: a session name with / or & cannot break
+        # the delimiter, and the first occurrence is the only one that matters
+        target_origin="${target_origin/\[current\]/$current_session:}"
     fi
     if [[ "$action" == "new" ]]; then
         # the ; chain runs switch-client only when new-session succeeds,
@@ -54,7 +59,7 @@ else
         BEGIN { n = split(keep, K, "\n"); for (i = 1; i <= n; i++) if (K[i] != "") k[K[i] ":"] = 1 }
         { name = $0; sub(/:.*$/, "", name); if (name in k) print }')
     target_origin=$(printf "[current]\n%s\n[cancel]" "$sessions" | fzf --header 'Select target session(s). Press TAB to mark multiple items.' "${TMUX_FZF_PREVIEW_SESSION_OPTIONS[@]}")
-    target_origin=$(echo "$target_origin" | sed -E "s/\[current\]/$current_session:/")
+    target_origin="${target_origin/\[current\]/$current_session:}"
 fi
 [[ "$target_origin" == "[cancel]" || -z "$target_origin" ]] && exit
 target=$(echo "$target_origin" | sed -e 's/:.*$//')

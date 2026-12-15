@@ -685,7 +685,7 @@ render_fresh() {
 
 # render_cached — print the cached list, recomputing it when it grew stale.
 render_cached() {
-    local want stamp now
+    local want stamp now content
     list_for "$query"
     want="$want_list"
     stamp=0
@@ -695,7 +695,10 @@ render_cached() {
     if [[ ! -f "$cache_dir/$want" ]] || (( now - stamp > refresh_secs )); then
         render_fresh
     else
-        cat "$cache_dir/$want"
+        # every keystroke reloads through here: read the cached list with a
+        # builtin instead of forking cat (the pattern render_tick uses)
+        IFS= read -r -d '' content < "$cache_dir/$want" 2>/dev/null || true
+        printf '%s' "$content"
         printf '%s\n' "$cancel_row"
     fi
 }

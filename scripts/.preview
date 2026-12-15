@@ -6,7 +6,9 @@ sep=$'\x1f'
 if [[ "$1" == *"$sep"* ]]; then
     target="${1%%"$sep"*}"
 else
-    target=$(printf '%s' "$1" | sed 's/: .*$//')
+    # flat "S:W.P: display" line: cut at the first ": " in bash — the preview
+    # runs on every cursor move, so it earns no sed or xargs fork
+    target="${1%%: *}"
 fi
 [ "$target" == '[cancel]' ] || [ "$target" == '[current]' ] \
-    || printf '%s' "$target" | xargs -I{} tmux capture-pane -ep -t {}
+    || tmux capture-pane -ep -t "$target"
