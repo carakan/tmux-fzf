@@ -189,11 +189,14 @@ else
         # (scripts invoked directly, e.g. a custom key binding). Recording is
         # an idempotent append, so a double call from both paths is harmless.
         if [ "${TMUX_FZF_MRU:-1}" != "0" ] && [ -x "$CURRENT_DIR/mru.sh" ]; then
-            mru_id=""
-            if [[ -f "$pane_cache/ids" ]]; then
-                mru_id=$(awk -v FS="$sep" -v r="$target" '$1 == r { print $2; exit }' "$pane_cache/ids")
-            fi
-            [ -n "$mru_id" ] && "$CURRENT_DIR/mru.sh" record "$mru_id" >/dev/null 2>&1
+            # the picked row carries the pane id behind its jump target as
+            # field 3 — read it straight off the row instead of a cache that
+            # can go stale between the pick and the record. Rows without an
+            # id field (old caches, decoration) fail the guard and skip.
+            rest=${target_origin#*"$sep"}
+            mru_id=${rest#*"$sep"}
+            mru_id=${mru_id%%"$sep"*}
+            [[ "$mru_id" =~ ^%[0-9]+$ ]] && "$CURRENT_DIR/mru.sh" record "$mru_id" >/dev/null 2>&1
         fi
         if [[ "$zoom_active" == "1" ]]; then
             target_win=$(echo "$target" | sed -E 's/\..*//g')

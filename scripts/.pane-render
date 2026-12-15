@@ -6,6 +6,8 @@
 #                                  asks for
 #   .pane-render auto [query]      print the cached list, recomputing it when
 #                                  it grew stale
+#   .pane-render tick [query]      re-print the cached list with the spinner
+#                                  moved one frame — no tmux calls
 #   .pane-render flat              print the flat "S:W.P: detail" list
 #
 # The query picks the SHAPE of the list, not only what it filters: an empty
@@ -100,6 +102,39 @@ dir_shrink='
         style = ENVIRON["TMUX_FZF_PANE_PATH_STYLE"]
         if (style != "fish" && style != "full" && style != "basename") style = "fish"
         if (spin_frame == "") spin_frame = "⣽"
+    }'
+
+# The awk preamble every list renderer shares: the pane-id → agent-name map
+# (and the agent process pid behind it), the pane-id → state map, and the MRU
+# rank map, all built from what compute_snapshot exported. A renderer that
+# does not need a map simply never reads it; the ones that did their own copy
+# of this block now have one source instead of three.
+#
+# The loop counters are deliberately NOT named n/i/p alone: render_picks
+# keeps its row count in n and reuses i/p as scratch, so a shared counter
+# called n would leave the first rows of the picks list empty.
+awk_prelude='
+    BEGIN {
+        FS = sep
+        na = split(ENVIRON["agent_names"], AN, "\n")
+        for (ia = 1; ia <= na; ia++) {
+            p = index(AN[ia], sep); if (p < 1) continue
+            root = substr(AN[ia], 1, p - 1); rest = substr(AN[ia], p + 1)
+            p = index(rest, sep); if (p < 1) continue
+            aname[root] = substr(rest, p + 1)
+            apid[root] = substr(rest, 1, p - 1)
+        }
+        nst = split(ENVIRON["pane_statuses"], S, "\n")
+        for (is = 1; is <= nst; is++) {
+            p = index(S[is], sep)
+            if (p > 1) stat[substr(S[is], 1, p - 1)] = substr(S[is], p + 1)
+        }
+        if (mru_file != "") {
+            while ((getline pid < mru_file) > 0)
+                if (!(pid in seen)) { seen[pid] = 1; seq[++k] = pid }
+            close(mru_file)
+            for (ir = k; ir >= 1; ir--) rank[seq[ir]] = k - ir + 1
+        }
     }'
 
 mru_file=""
@@ -330,22 +365,7 @@ compute_snapshot() {
 # /path/to/claude" reads "claude ✓" in kill/swap, not "node".
 render_flat() {
     spin_frame
-    printf '%s\n' "$panes_raw" | awk -v sep="$sep" -v spin_frame="$spin_frame_now" "$dir_shrink"'
-    BEGIN {
-        FS = sep
-        n = split(ENVIRON["agent_names"], AN, "\n")
-        for (i = 1; i <= n; i++) {
-            p = index(AN[i], sep); if (p < 1) continue
-            root = substr(AN[i], 1, p - 1); rest = substr(AN[i], p + 1)
-            p = index(rest, sep); if (p < 1) continue
-            aname[root] = substr(rest, p + 1)
-        }
-        n = split(ENVIRON["pane_statuses"], S, "\n")
-        for (i = 1; i <= n; i++) {
-            p = index(S[i], sep)
-            if (p > 1) stat[substr(S[i], 1, p - 1)] = substr(S[i], p + 1)
-        }
-    }
+    printf '%s\n' "$panes_raw" | awk -v sep="$sep" -v spin_frame="$spin_frame_now" "$awk_prelude$dir_shrink"'
     NF >= 8 {
         cmd = $6; if ($10 in aname) cmd = aname[$10]
         st = ($1 in stat) ? stat[$1] : ""
@@ -385,10 +405,9 @@ render_tree() {
         -v cur="$current_pane" \
         -v ps_file="$ps_tmp" \
         -v spin_frame="$spin_frame_now" \
-        -v mark_file="$mark_file" "$dir_shrink"'
+        -v mark_file="$mark_file" "$awk_prelude$dir_shrink"'
 
     BEGIN {
-        FS = sep
         act_c = ESC "[1;32m"
         # ps snapshot: pid, ppid, stat, command — children grouped by root pid
         # (ps sorts by pid, so each group keeps ascending order; at most one
@@ -407,32 +426,15 @@ render_tree() {
             }
             close(ps_file)
         }
-        # detected agents: pane root pid → agent pid and display name
-        # (claude, and the pid of the claude process for node /p/bin/claude)
-        ns2 = split(ENVIRON["agent_names"], AN, "\n")
-        for (i = 1; i <= ns2; i++) {
-            p = index(AN[i], sep); if (p < 1) continue
-            root = substr(AN[i], 1, p - 1); rest = substr(AN[i], p + 1)
-            p = index(rest, sep); if (p < 1) continue
-            apid[root] = substr(rest, 1, p - 1)
-            aname[root] = substr(rest, p + 1)
-        }
-        ns = split(ENVIRON["pane_statuses"], S, "\n")
-        for (i = 1; i <= ns; i++) {
-            p = index(S[i], sep)
-            if (p > 1) stat[substr(S[i], 1, p - 1)] = substr(S[i], p + 1)
-        }
-        if (mru_file != "") {
-            while ((getline pid < mru_file) > 0)
-                if (!(pid in seen)) { seen[pid] = 1; seq[++k] = pid }
-            close(mru_file)
-            for (i = k; i >= 1; i--) rank[seq[i]] = k - i + 1
-        }
         mark_c = ESC "[1;34m"; mark_g = "↩"
         mark_seq = mark_c mark_g rst
     }
     NF >= 8 {
         id = $1; tgt = $2; ses = $3; widx = $4 + 0; wnm = $5; cmd = $6; det = $8
+        # field 3 of every emitted row is the pane id behind its target: the
+        # picker records MRU from it, and fzf tracks rows by it (stable across
+        # the S:W.P indices shifting when windows close)
+        id_of[tgt] = id
         rawcmd = cmd
         if ($10 in aname) cmd = aname[$10]
         r = (id in rank) ? rank[id] : 1000000 + ++fresh
@@ -507,12 +509,12 @@ render_tree() {
                     # one two-space step per tree level below the agent
                     pad = "    "
                     for (d = 1; d < cdp; d++) pad = pad "  "
-                    emit(tgt sep indent pad dim "└" rst " " kg rst " " dim show (length(kcmd) > 56 ? "…" : "") rst sep "x:" tgt ":" total)
+                    emit(tgt sep indent pad dim "└" rst " " kg rst " " dim show (length(kcmd) > 56 ? "…" : "") rst sep id_of[tgt])
                 }
                 n++; q[n] = kpid; dp[n] = cdp + 1
             }
         }
-        if (total > 3) emit(tgt sep indent "    " dim "└ +" total - 3 " subprocesses" rst sep "x:" tgt ":+")
+        if (total > 3) emit(tgt sep indent "    " dim "└ +" total - 3 " subprocesses" rst sep id_of[tgt])
     }
     END {
         # the marked pane carries its marker in the body, so the row that
@@ -531,7 +533,7 @@ render_tree() {
             if (cnt[s, "i"]) counts = counts " " idle_c "✓ " cnt[s, "i"] rst
             if (cnt[s, "a"]) counts = counts " " ask_c "❓ " cnt[s, "a"] rst
             if (cnt[s, "d"]) counts = counts " " dead_c "✝ " cnt[s, "d"] rst
-            emit(star[s] sep bold "▸ " s rst counts sep "s:" s)
+            emit(star[s] sep bold "▸ " s rst counts sep id_of[star[s]])
             nw = 0
             for (x = 1; x <= m; x++) if (wses[wslist[x]] == s) wkeys[++nw] = wslist[x]
             for (i = 1; i <= nw; i++) for (j = i + 1; j <= nw; j++)
@@ -548,16 +550,16 @@ render_tree() {
                 if (wk in ccmd && np > 0) extra = " " act_c "●" rst " " dim ccmd[wk] rst (cgl[wk] != "" ? " " cgl[wk] : "") rst
                 if (np == 0) {
                     # the window holds only the current pane: show it inline
-                    emit(ctgt[wk] sep "  " wb " " ital wnum[wk] " " wn[wk] rst dim " ─ " rst cbody[wk] sep "w:" s ":" wnum[wk])
+                    emit(ctgt[wk] sep "  " wb " " ital wnum[wk] " " wn[wk] rst dim " ─ " rst cbody[wk] sep id_of[ctgt[wk]])
                 } else if (np == 1 && !(wk in ccmd)) {
-                    emit(wtar[wk] sep "  " wb " " ital wnum[wk] " " wn[wk] rst dim " ─ " rst b[plist[1]] extra sep "w:" s ":" wnum[wk])
+                    emit(wtar[wk] sep "  " wb " " ital wnum[wk] " " wn[wk] rst dim " ─ " rst b[plist[1]] extra sep id_of[wtar[wk]])
                     print_kids(pt[plist[1]], kid[plist[1]], "  ")
                 } else {
-                    emit(wtar[wk] sep "  " wb " " ital wnum[wk] " " wn[wk] rst extra sep "w:" s ":" wnum[wk])
+                    emit(wtar[wk] sep "  " wb " " ital wnum[wk] " " wn[wk] rst extra sep id_of[wtar[wk]])
                     for (pi = 1; pi <= np; pi++) {
                         pb = (pi == np) ? "└" : "├"
                         prefix = (wi == nw) ? "      " : "  │   "
-                        emit(pt[plist[pi]] sep prefix pb " " b[plist[pi]] sep "p:" pt[plist[pi]])
+                        emit(pt[plist[pi]] sep prefix pb " " b[plist[pi]] sep plist[pi])
                         print_kids(pt[plist[pi]], kid[plist[pi]], prefix)
                     }
                 }
@@ -577,28 +579,7 @@ render_picks() {
         -v mru_file="$mru_file" \
         -v excl_current=$([[ -z "$TMUX_FZF_SWITCH_CURRENT" ]] && echo 1 || echo 0) \
         -v spin_frame="$spin_frame_now" \
-        -v cur="$current_pane" "$dir_shrink"'
-    BEGIN {
-        FS = sep
-        ns2 = split(ENVIRON["agent_names"], AN, "\n")
-        for (i = 1; i <= ns2; i++) {
-            p = index(AN[i], sep); if (p < 1) continue
-            root = substr(AN[i], 1, p - 1); rest = substr(AN[i], p + 1)
-            p = index(rest, sep); if (p < 1) continue
-            aname[root] = substr(rest, p + 1)
-        }
-        ns = split(ENVIRON["pane_statuses"], S, "\n")
-        for (i = 1; i <= ns; i++) {
-            p = index(S[i], sep)
-            if (p > 1) stat[substr(S[i], 1, p - 1)] = substr(S[i], p + 1)
-        }
-        if (mru_file != "") {
-            while ((getline pid < mru_file) > 0)
-                if (!(pid in seen)) { seen[pid] = 1; seq[++k] = pid }
-            close(mru_file)
-            for (i = k; i >= 1; i--) rank[seq[i]] = k - i + 1
-        }
-    }
+        -v cur="$current_pane" "$awk_prelude$dir_shrink"'
     NF >= 8 {
         id = $1; tgt = $2; ses = $3; widx = $4 + 0; wnm = $5; cmd = $6; det = $8
         rawcmd = cmd
@@ -613,7 +594,7 @@ render_picks() {
         body = cmd (g != "" ? " " g : "") " " dim "· " tail rst
         if (excl_current && tgt == cur) next
         n++
-        prow[n] = tgt sep dim ses " ▸ " ital widx " " wnm rst " " body sep "p:" tgt
+        prow[n] = tgt sep dim ses " ▸ " ital widx " " wnm rst " " body sep id
         pkey[n] = sprintf("%012d|%s", r, tgt)
     }
     END {
@@ -665,12 +646,6 @@ cache_write() {
     printf '%s\n' "$2" 2>/dev/null > "$cache_dir/$1.tmp" && mv -f "$cache_dir/$1.tmp" "$cache_dir/$1" 2>/dev/null
 }
 
-# The jump target of every pane and the pane id behind it: the picker needs
-# the id to record the pick in the MRU log.
-render_ids() {
-    printf '%s\n' "$panes_raw" | awk -v sep="$sep" 'BEGIN { FS = sep; OFS = sep } NF >= 2 { print $2, $1 }'
-}
-
 # render_fresh — recompute the snapshot and both lists, cache them and print
 # the one the query asks for.
 render_fresh() {
@@ -683,7 +658,6 @@ render_fresh() {
     cache_write tree "$tree_rows"
     cache_write picks "$picks_rows"
     cache_write legend "$(render_legend)"
-    cache_write ids "$(render_ids)"
     cache_write stamp "$(date +%s)"
     if [[ "$want" == "tree" ]]; then
         printf '%s\n%s\n' "$tree_rows" "$cancel_row"
