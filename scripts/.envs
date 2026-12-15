@@ -93,6 +93,14 @@ if [ "$TMUX_FZF_PREVIEW" == 1 ]; then
 fi
 export FZF_DEFAULT_OPTS="$plugin_opts${FZF_DEFAULT_OPTS:+ ${FZF_DEFAULT_OPTS}}${plugin_opts_tail:+ $plugin_opts_tail}"
 
+# The spinner vocabulary: the frames the "busy" glyph cycles through in the
+# pane tree, and the frames fzf itself animates with while a picker reloads
+# (fzf >= 0.76). One set for both, so the tree and the loading indicator
+# speak the same glyphs. The frames are space separated, so the shell can
+# split them; fzf wants them packed, and pane.sh packs them.
+TMUX_FZF_SPINNER_CHARS="${TMUX_FZF_SPINNER_CHARS:-⣽ ⣾ ⣻ ⣟ ⣏ ⣧ ⣦ ⣤}"
+export TMUX_FZF_SPINNER_CHARS
+
 # $TMUX_FZF_CLIENT_ARG
 # Commands executed via "tmux run-shell -b" have no client context, so tmux
 # falls back to the most recently active client - which may be a different

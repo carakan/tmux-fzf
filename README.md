@@ -19,10 +19,12 @@
 
 - [GNU bash](https://www.gnu.org/software/bash/)
 - [sed](https://www.gnu.org/software/sed/)
-- [junegunn/fzf](https://github.com/junegunn/fzf/) ≥ 0.53 (native `--tmux` popups)
+- [junegunn/fzf](https://github.com/junegunn/fzf/) ≥ 0.53 (native `--tmux` popups) — the live pane board wants ≥ 0.73 (timer events) and ≥ 0.71 (item identity); older fzf still gets the static tree
 - tmux ≥ 3.3 (popup requirement of current fzf; tmux < 3.2 has no popups at all)
 - [CopyQ](https://github.com/hluk/CopyQ/) (optional): Access system clipboard, fallback to builtin tmux buffers if copyq is not executable.
 - [pstree](https://gitlab.com/psmisc/psmisc/) (optional): Display process tree.
+
+The pane picker uses more of fzf as it gets newer, and degrades instead of breaking: the **live board** and its animation need ≥ 0.73 (timer events), the marked rows of a multi-select survive a reload with ≥ 0.71 (item identity), and fzf's own animated loading indicator needs ≥ 0.76 (`--spinner`). On 0.76 the pickers also run in a **native floating pane** (fzf's `--tmux` is now an alias for `--popup`), which on tmux 3.7+ can be zoomed to the whole window with `alt-z` (`toggle-zoom`).
 
 **Note:** Please use this command to check whether tmux is able to find fzf [#1](https://github.com/sainnhe/tmux-fzf/issues/1): `tmux run-shell -b 'command -v fzf'`
 
@@ -168,6 +170,12 @@ On desktop clients your options keep winning: `fzf` applies `FZF_DEFAULT_OPTS` w
 
 `prefix` + pane **switch** (and **join**) shows every pane as a tree — session ▸ window › pane — instead of a flat list. Each line carries its jump target hidden from display, so picking a session or window line jumps to its most recently used pane and the preview still shows live pane content.
 
+The tree is a **live board**: while it is open it re-reads the panes every couple of seconds, so a spinner that turns into a check mark shows up without reopening the picker. The first keystroke turns the board into a plain list of **pickable targets** — one line per pane, most recently used first, with the session and window it lives in as context. The session and window headers and the subprocess lines are decoration; while searching they only get in the way, so they go away.
+
+The board also marks **the pane you came from** — the most recently used pane that is not the current one — with `↩`, and opens with the cursor on it. Press Enter and you are back where you were, the way tmux's `prefix` + `;` (last-pane) takes you back; open it again and Enter cycles between the two panes. With `TMUX_FZF_MRU=0` there is no history to come from, so nothing is marked.
+
+The busy glyph **spins**: the frames of the braille spinner (`⣽⣾⣻⣟⣏⣧⣦⣤`) turn in the tree while the board is open, so a running agent is visibly running. The frames are cheap — a frame re-reads the cached list and moves the spinner on, without asking tmux anything — and fzf's own loading indicator borrows the same glyphs (fzf ≥ 0.76), so the tree and the spinner speak one language.
+
 States are inferred when the picker opens, from the pane itself — no daemon, no hooks. A pane counts as an agent pane when any process under it has an agent command (claude, codex, gemini, aider, copilot, cursor-agent, opencode, crush, amp, qwen, droid, omp, pi) as its executable basename — or as the first argument's basename under an interpreter (`node`, `nodejs`, `bun`, `deno`, `python*`), so a wrapper install like `node /path/to/bin/claude` is still named claude. Launcher prefixes are skipped first (`env NAME=value`, `command`, `exec`, `nohup`), so `env DEBUG=1 node /path/to/bin/claude` registers too (approach ported from [tmux-agent-status](https://github.com/samleeney/tmux-agent-status)'s agent-processes.sh). For every agent pane the tree also lists its live subprocesses — breadth-first from the **agent process** (not the pane's shell), so the agent is never repeated as its own first child, one two-space indent step per level below it, with a state mark each (`▸` on-cpu, `·` sleeping, `⏸` stopped, `✝` zombie), capped at three plus a count line; picking a subprocess line jumps to its pane. Only live processes exist here: a finished subprocess vanishes from `ps`, and no daemon remembers it. The same agent name and state glyph appear in the flat lists (`kill`, `swap`, `break`, `resize`), so a pane whose wrapper is `node` still reads `claude ⣽`. If the [tmux-agent-status](https://github.com/samleeney/tmux-agent-status) plugin is installed, its hook-written cache (`~/.cache/tmux-agent-status`) is read instead for the panes it tracks — exact lifecycle states (including `ask` and parked panes) replace the heuristic, with no configuration on either side:
 
 | glyph | meaning |
@@ -179,8 +187,14 @@ States are inferred when the picker opens, from the pane itself — no daemon, n
 | `⏸` dim | agent parked by tmux-agent-status |
 | `✝` red | dead pane (from tmux's `pane_dead`) |
 | *(none)* | plain pane — no state is invented for it |
+| `↩` blue | the pane you came from — the most recently used pane that is not the current one |
 
-Sessions show aggregate counts (`⣽1 ✓2 ❓1`); single-pane windows collapse into one line; lines are styled with bold sessions and italic windows, searchable like any fzf list.
+Sessions show aggregate counts (`⣽ 1 ✓ 2 ❓ 1`, a space between each glyph and its count); single-pane windows collapse into one line; lines are styled with bold sessions and italic windows, searchable like any fzf list.
+
+| variable | default | meaning |
+| --- | --- | --- |
+| `TMUX_FZF_PANE_REFRESH` | `2` | seconds between two live refreshes of the pane board; `0` freezes it |
+| `TMUX_FZF_PANE_SPINNER` | `0.1` | the spinner's frame rate — seconds between two frames (fractional values allowed, `0.05` = 20 fps); `0` freezes the spinner |
 
 The current pane is never a pick target — you cannot re-pick yourself — but its window still shows it **read-only** next to the window name: a green `●` with the pane's command and state (`2 dotfiles ● omp ⣽`), so you always see where you are and whether your agent is busy or done. When the current pane is the only pane in its window, the window line carries it inline instead (`1 SD-blog ─ claude ⣽ · ~/d/p/tmux-fzf`). With `TMUX_FZF_SWITCH_CURRENT=1` the pane becomes a normal row and the annotation disappears.
 
@@ -400,8 +414,9 @@ test/run.sh mru      # cases matching a substring
 ```
 
 Covered: `mru.sh` (append atomicity under concurrency, prune dedupe/dead/cap, ordering), `.envs` (geometry + `FZF_DEFAULT_OPTS` construction, compact detection, preview arrays), `pane.sh switch` end-to-end (picker order, recorded pick, exact argv/env shape, agent detection and subprocess rooting, flat-list state glyphs, tree
-popup sizing), and the no-eval invariant (user-facing options must stay data,
-never shell input).
+popup sizing, the last-pane marker and the cursor that opens on it, the
+pickable-rows list a query asks for, and the old-fzf fallback), and the no-eval
+invariant (user-facing options must stay data, never shell input).
 
 # License
 

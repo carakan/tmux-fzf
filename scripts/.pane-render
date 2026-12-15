@@ -1,0 +1,753 @@
+#!/usr/bin/env bash
+# Pane list renderer for the pane picker (scripts/pane.sh).
+#
+#   .pane-render refresh [query]   recompute the tmux snapshot and the lists,
+#                                  cache them, then print the list the query
+#                                  asks for
+#   .pane-render auto [query]      print the cached list, recomputing it when
+#                                  it grew stale
+#   .pane-render flat              print the flat "S:W.P: detail" list
+#
+# The query picks the SHAPE of the list, not only what it filters: an empty
+# query shows the tree (session ▸ window › pane, every pane with its live
+# status), any query shows only the pickable rows - one per pane, MRU
+# ordered, without the session and window headers and without the subprocess
+# lines. The picker swaps between the two while the user types, so searching
+# never drowns the targets in decoration.
+#
+# The tree also marks the pane you came from - the most recently used pane
+# that is not the current one - and reports its row index, so the picker can
+# open with the cursor on it: Enter then goes back where you were, the way
+# tmux's last-pane does.
+#
+# Lists are cached in $TMUX_FZF_PANE_CACHE (a temp dir the picker creates and
+# exports), so a keystroke can swap the tree for the pickable rows without
+# asking tmux anything.
+
+CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+mode="${1:-auto}"
+query="${2:-}"
+
+sep=$'\x1f'
+cache_dir="${TMUX_FZF_PANE_CACHE:-}"
+if [[ -z "$cache_dir" ]]; then
+    cache_dir="$(mktemp -d "${TMPDIR:-/tmp}/tmux-fzf-pane-cache.XXXXXX")"
+    trap 'rm -rf "$cache_dir"' EXIT
+    mkdir -p "$cache_dir"
+fi
+
+# Seconds between two live refreshes of the tree (0 turns the live board
+# off). The same number is how long a cached list may be used before it is
+# recomputed, so the cache never serves a list older than one refresh.
+refresh_secs="${TMUX_FZF_PANE_REFRESH:-2}"
+[[ "$refresh_secs" =~ ^[0-9]+$ ]] || refresh_secs=2
+
+current_pane=""
+
+# awk shape for every list below: shorten every directory component but the
+# last to its first character ("fish" — /u/s/wt), keep the full path ("full"),
+# or reduce to the last component ("basename"). $HOME renders as ~.
+dir_shrink='
+    function shrink(path,    h, n, a, i, out, c) {
+        h = ENVIRON["HOME"]
+        if (h != "" && index(path, h) == 1) path = "~" substr(path, length(h) + 1)
+        if (style == "full") return path
+        n = split(path, a, "/")
+        if (n <= 1) return path
+        if (style == "basename") return a[n]
+        out = ""
+        for (i = 1; i < n; i++) {
+            c = a[i]
+            if (c == "") out = out "/"
+            else if (c == "~") out = out "~/"
+            else out = out substr(c, 1, substr(c, 1, 1) == "." ? 2 : 1) "/"
+        }
+        return out a[n]
+    }
+    function restyle(tail, path,    p) {
+        if (path != "") {
+            p = index(tail, path)
+            if (p > 0) tail = substr(tail, 1, p - 1) shrink(path) substr(tail, p + length(path))
+        }
+        return tail
+    }
+    # state flags render inside the dim detail, so each gets its own color
+    # block: ● active = bold green, 󰩨 zoomed = bold magenta
+    function colorize(tail) {
+        gsub(/●/, ESC "[1;32m●" rst, tail)
+        gsub(/󰩨/, ESC "[1;35m󰩨" rst, tail)
+        return tail
+    }
+    # One glyph vocabulary for every list: the tree and the flat target list
+    # (kill/swap/break/resize) mark agent panes the same way. The busy glyph
+    # is a spinner frame: the picker advances it on every tick, so a running
+    # agent actually spins while you watch the board.
+    function state_glyph(st) {
+        if (st == "running") return run_c spin_frame rst
+        if (st == "idle") return idle_c "✓" rst
+        if (st == "ask") return ask_c "❓" rst
+        if (st == "wait") return wait_c "⏳" rst
+        if (st == "parked") return parked_c "⏸" rst
+        if (st == "dead") return dead_c "✝" rst
+        return ""
+    }
+    BEGIN {
+        ESC = sprintf("%c", 27); rst = ESC "[0m"
+        bold = ESC "[1m"; ital = ESC "[3m"; dim = ESC "[2m"
+        run_c = ESC "[1;33m"; idle_c = ESC "[32m"; dead_c = ESC "[2;31m"
+        ask_c = ESC "[1;31m"; wait_c = ESC "[36m"; parked_c = ESC "[2m"
+        style = ENVIRON["TMUX_FZF_PANE_PATH_STYLE"]
+        if (style != "fish" && style != "full" && style != "basename") style = "fish"
+        if (spin_frame == "") spin_frame = "⣽"
+    }'
+
+mru_file=""
+panes_raw=""
+agent_names=""
+pane_statuses=""
+statuses=""
+ps_tmp=""
+
+# The busy spinner: the frames the running glyph cycles through. The frame
+# lives in the cache dir as a counter, so a render and a tick always agree on
+# where the spin is, and the spin keeps its place between two renders.
+spin_frames=(${TMUX_FZF_SPINNER_CHARS:-⣽ ⣾ ⣻ ⣟ ⣏ ⣧ ⣦ ⣤})
+
+# The spinner helpers set a variable instead of printing: an animation frame
+# runs several times a second, and a subshell per frame would cost more than
+# the frame itself.
+spin_counter=0
+spin_frame_now=""
+spin_read() { # spin_read — the counter behind the spinner
+    local n=0
+    if [[ -f "$cache_dir/spin" ]]; then
+        read -r n < "$cache_dir/spin" 2>/dev/null || n=0
+    fi
+    [[ "$n" =~ ^[0-9]+$ ]] || n=0
+    spin_counter=$n
+}
+
+spin_frame() { # spin_frame — the frame the spinner shows now
+    spin_read
+    spin_frame_now="${spin_frames[$(( spin_counter % ${#spin_frames[@]} ))]}"
+}
+
+spin_advance() { # spin_advance — the next frame, and the counter behind it
+    local n
+    spin_read
+    n=$(( (spin_counter + 1) % ${#spin_frames[@]} ))
+    # The counter is written through a temp file and a rename: two frames
+    # racing on the same spinner must not leave a half-written number
+    # behind.
+    if [[ -d "$cache_dir" ]]; then
+        printf '%s\n' "$n" 2>/dev/null > "$cache_dir/spin.tmp" && mv -f "$cache_dir/spin.tmp" "$cache_dir/spin" 2>/dev/null
+    fi
+    spin_frame_now="${spin_frames[$n]}"
+}
+
+# ---------------------------------------------------------------------------
+# Snapshot: the panes, their agents and their states.
+# ---------------------------------------------------------------------------
+
+compute_snapshot() {
+    local tas_dir tas_now agent_re agent_roots
+    # The plugin environment (the client argument, the pane format) is only
+    # needed for a fresh snapshot: a cached list is served without touching
+    # tmux, and the leaner that path stays, the fewer keystrokes a reload in
+    # flight can swallow.
+    source "$CURRENT_DIR/.envs"
+    current_pane=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG '#S:#{window_index}.#{pane_index}')
+    if [ "${TMUX_FZF_MRU:-1}" != "0" ] && [ -x "$CURRENT_DIR/mru.sh" ]; then
+        mru_file="$("$CURRENT_DIR/mru.sh" file)"
+    fi
+    if [[ -z "$TMUX_FZF_PANE_FORMAT" ]]; then
+        # command first — the tree uses it as the pane's name slot and strips
+        # the "cmd · " prefix from the detail; the dim tail is the working
+        # directory (shrunk fish-style by default, see TMUX_FZF_PANE_PATH_STYLE
+        # in the README) plus the state flags. TMUX_FZF_PANE_FORMAT replaces
+        # this detail wholesale (tree, status glyph and preview still wrap
+        # it).
+        FMT='#{pane_current_command} · #{pane_current_path}#{?pane_active, ●,}#{?window_zoomed_flag, 󰩨,}'
+    else
+        FMT="$TMUX_FZF_PANE_FORMAT"
+    fi
+
+    # One list-panes pass carries everything the tree needs: pane_id (stable
+    # MRU key — S:W.P indices shift when windows close), the S:W.P target,
+    # session, window index, window name, current command, dead flag, the
+    # display detail, the raw working directory and the pane's process id for
+    # subprocess listing.
+    panes_raw=$(tmux list-panes -a -F "#{pane_id}${sep}#S:#{window_index}.#{pane_index}${sep}#S${sep}#{window_index}${sep}#{window_name}${sep}#{pane_current_command}${sep}#{pane_dead}${sep}${FMT}${sep}#{pane_current_path}${sep}#{pane_pid}")
+
+    # Agent status — exact first, inferred otherwise, no daemon of our own.
+    # When the tmux-agent-status plugin tracks a pane, its hook-written cache
+    # files carry the real lifecycle state and we read that. For every other
+    # pane the status is inferred at render time from the pane itself: a pane
+    # whose current command is a known coding agent gets its last output
+    # lines inspected; a spinner or "esc to interrupt" means running, anything
+    # else means the agent sits idle (turn done, waiting for you). Dead panes
+    # — any pane, agent or not — come straight from tmux's dead flag. Agent
+    # panes are found by walking the process tree: a pane is an agent pane
+    # when any process under its root pid has an agent command as its
+    # executable basename — or as the first argument's basename under an
+    # interpreter, so "node /path/to/bin/claude" registers as claude while
+    # "man claude" never does (approach ported from samleeney/tmux-agent-status
+    # agent-processes.sh).
+    agent_re='claude|codex|gemini|aider|copilot|cursor-agent|opencode|crush|amp|qwen|droid|omp|pi'
+    ps_tmp="$(mktemp "${TMPDIR:-/tmp}/tmux-fzf-ps.XXXXXX")"
+    # -ww: some ps implementations clamp the command column to the terminal
+    # width, which would cut "/path/to/claude" off the end of a long
+    # interpreter line and hide the agent.
+    ps -ww -axo pid=,ppid=,stat=,command= > "$ps_tmp" 2>/dev/null || { rm -f "$ps_tmp"; ps_tmp=""; }
+    agent_roots=""
+    agent_rows=""
+    if [[ -n "$ps_tmp" ]]; then
+        agent_rows=$(printf '%s' "$panes_raw" | awk -v sep="$sep" -v agent_re="$agent_re" -v ps_file="$ps_tmp" '
+            function basename(s) { sub(".*/", "", s); return s }
+            BEGIN {
+                FS = sep
+                while ((getline line < ps_file) > 0) {
+                    sub(/^[ \t]+/, "", line)
+                    gsub(/[ \t]+/, " ", line)
+                    if (index(line, " ") == 0) continue
+                    pid = substr(line, 1, index(line, " ") - 1); line = substr(line, index(line, " ") + 1)
+                    if (index(line, " ") == 0) continue
+                    ppid = substr(line, 1, index(line, " ") - 1); rest = substr(line, index(line, " ") + 1)
+                    if (index(line, " ") == 0) continue
+                    args = substr(rest, index(rest, " ") + 1)
+                    ch[ppid] = ch[ppid] " " pid
+                    ag[pid] = args
+                }
+                close(ps_file)
+            }
+            # Agent command name of one process line: the executable basename,
+            # or the first non-flag argument under an interpreter. Launcher
+            # wrappers (env VAR=1, command, exec, nohup) are skipped, so "env
+            # X=1 node /p/bin/claude" still registers.
+            function agent_name(a,    f, nn, i, j, b) {
+                nn = split(a, f, " ")
+                i = 1
+                while (i <= nn) {
+                    b = basename(f[i])
+                    if (b == "env" || b == "command" || b == "exec" || b == "nohup" || b ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { i++; continue }
+                    break
+                }
+                if (i > nn) return ""
+                if (b ~ "^(" agent_re ")$") return b
+                if (b ~ /^(node|nodejs|bun|deno|python[0-9.]*)$/) {
+                    for (j = i + 1; j <= nn; j++) {
+                        if (f[j] ~ /^-/) continue
+                        if (basename(f[j]) ~ "^(" agent_re ")$") return basename(f[j])
+                        break
+                    }
+                }
+                return ""
+            }
+            # iterative walk of the subtree below root — no recursion; returns
+            # "pid<sep>name" of the agent PROCESS, so the tree can list the
+            # children of that agent instead of repeating the agent itself as
+            # its own first subprocess
+            function subtree_agent(root,    q, qi, n, cur, arr, i, nn, a, k) {
+                q[1] = root; qi = 1; n = 1
+                while (qi <= n) {
+                    cur = q[qi]; qi++
+                    a = ag[cur]
+                    if (a != "" && (k = agent_name(a)) != "") return cur sep k
+                    nn = split(ch[cur], arr, " ")
+                    for (i = 1; i <= nn; i++) if (arr[i] != "") { n++; q[n] = arr[i] }
+                }
+                return ""
+            }
+            NF >= 10 { r = subtree_agent($10); if (r != "") print $10 sep r }
+        ')
+        agent_roots="$(printf '%s\n' "$agent_rows" | cut -d"$sep" -f1 | tr '\n' ' ')"
+        agent_names="$agent_rows"
+    fi
+    export agent_names pane_statuses
+    # tmux-agent-status cache: panes/<session>_<pane>.status holds one word
+    # (working|wait|ask|done); parked/<session>_<pane>.parked and
+    # wait/<session>_<pane>.wait (content: expiry epoch) override it.
+    # Resolution mirrors their get_pane_status, minus the session-level
+    # fallback — for that we keep our own inference.
+    tas_dir="$HOME/.cache/tmux-agent-status"
+    [ -d "$tas_dir" ] || tas_dir=""
+    tas_now=$(date +%s)
+    statuses=""
+    while IFS="$sep" read -r pid _ptarget _psess _pwin _pwinname pcmd pdead _pdetail _ppath _proot; do
+        state=""
+        if [[ "$pdead" == "1" ]]; then
+            state=dead
+        elif [[ " $agent_roots " == *" ${_proot} "* || -n "$tas_dir" && -f "$tas_dir/panes/${_psess}_${pid}.agent" ]]; then
+            if [[ -n "$tas_dir" ]]; then
+                if [[ -f "$tas_dir/parked/${_psess}_${pid}.parked" ]]; then
+                    state=parked
+                else
+                    if [[ -f "$tas_dir/wait/${_psess}_${pid}.wait" ]]; then
+                        expiry=$(cat "$tas_dir/wait/${_psess}_${pid}.wait" 2>/dev/null)
+                        if [[ "$expiry" =~ ^[0-9]+$ ]] && (( expiry > tas_now )); then
+                            state=wait
+                        else
+                            # expired: clean up exactly like their reader does
+                            rm -f "$tas_dir/wait/${_psess}_${pid}.wait"
+                            [[ "$(cat "$tas_dir/panes/${_psess}_${pid}.status" 2>/dev/null)" == "wait" ]] &&
+                                printf 'done\n' > "$tas_dir/panes/${_psess}_${pid}.status"
+                        fi
+                    fi
+                    if [[ -z "$state" ]]; then
+                        case "$(cat "$tas_dir/panes/${_psess}_${pid}.status" 2>/dev/null)" in
+                            working) state=running ;;
+                            ask) state=ask ;;
+                            wait) state=wait ;;
+                            done) state=idle ;;
+                        esac
+                    fi
+                fi
+            fi
+            if [[ -z "$state" ]]; then
+                if tmux capture-pane -p -t "$pid" -S -5 2>/dev/null |
+                    grep -qE '⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|⣾|⣽|⣻|⣿|⣯|⣷|⣟|esc to interrupt|✢|✳|✶|✻|✽|✦|Thinking'; then
+                    state=running
+                else
+                    state=idle
+                fi
+            fi
+        fi
+        [ -n "$state" ] && statuses+="${pid}${sep}${state}"$'\n'
+    done <<< "$panes_raw"
+    pane_statuses="$statuses"
+    export pane_statuses
+}
+
+# ---------------------------------------------------------------------------
+# Rendering.
+# ---------------------------------------------------------------------------
+
+# Flat targets for the structural actions — the same "S:W.P: detail" shape
+# .preview and the sed-based handlers already parse (only the display path is
+# shrunk; handlers read what is left of ": "). Agent panes carry the agent
+# name and lifecycle glyph here too, so a pane whose wrapper is "node
+# /path/to/claude" reads "claude ✓" in kill/swap, not "node".
+render_flat() {
+    spin_frame
+    printf '%s\n' "$panes_raw" | awk -v sep="$sep" -v spin_frame="$spin_frame_now" "$dir_shrink"'
+    BEGIN {
+        FS = sep
+        n = split(ENVIRON["agent_names"], AN, "\n")
+        for (i = 1; i <= n; i++) {
+            p = index(AN[i], sep); if (p < 1) continue
+            root = substr(AN[i], 1, p - 1); rest = substr(AN[i], p + 1)
+            p = index(rest, sep); if (p < 1) continue
+            aname[root] = substr(rest, p + 1)
+        }
+        n = split(ENVIRON["pane_statuses"], S, "\n")
+        for (i = 1; i <= n; i++) {
+            p = index(S[i], sep)
+            if (p > 1) stat[substr(S[i], 1, p - 1)] = substr(S[i], p + 1)
+        }
+    }
+    NF >= 8 {
+        cmd = $6; if ($10 in aname) cmd = aname[$10]
+        st = ($1 in stat) ? stat[$1] : ""
+        g = state_glyph(st)
+        tail = $8
+        p = index(tail, " · ")
+        # the detail starts with the raw tmux command (node/…), which the
+        # agent name replaced above — strip either form before the body
+        if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == $6)) tail = substr(tail, p + 4)
+        print $2 ": " cmd (g != "" ? " " g : "") " " dim "· " colorize(restyle(tail, $9)) rst
+    }'
+}
+
+# Session ▸ window › pane tree. Ordering is hierarchical MRU: the most
+# recently used pane pulls its window to the top of its session and pulls its
+# session to the top of the list; inside a group, index order rules.
+# TMUX_FZF_MRU=0 degrades to plain list order everywhere. A window with a
+# single pane collapses into one line; several panes list under their window.
+# Every line carries its jump target as field 1, shows field 2 only
+# (--with-nth), and ends with a row id in field 3: the id is what fzf tracks
+# across a reload, so the cursor stays on the same pane when the tree swaps
+# for the pickable rows.
+#
+# The pane you came from - the most recently used pane that is not the
+# current one - is marked with ↩, and its row index is written to
+# mark_file: the picker opens with the cursor on it, so Enter goes back where
+# you were (tmux's last-pane, in a tree).
+render_tree() {
+    # the marked row's index: the picker opens with the cursor on it. A
+    # missing cache dir means the picker is gone — there is nothing to mark.
+    mark_file=""
+    [[ -d "$cache_dir" ]] && mark_file="$cache_dir/index"
+    spin_frame
+    printf '%s\n' "$panes_raw" | awk -v sep="$sep" \
+        -v mru_file="$mru_file" \
+        -v excl_current=$([[ -z "$TMUX_FZF_SWITCH_CURRENT" ]] && echo 1 || echo 0) \
+        -v cur="$current_pane" \
+        -v ps_file="$ps_tmp" \
+        -v spin_frame="$spin_frame_now" \
+        -v mark_file="$mark_file" "$dir_shrink"'
+
+    BEGIN {
+        FS = sep
+        act_c = ESC "[1;32m"
+        # ps snapshot: pid, ppid, stat, command — children grouped by root pid
+        # (ps sorts by pid, so each group keeps ascending order; at most one
+        # line per pid: a later duplicate child wins)
+        if (ps_file != "") {
+            while ((getline line < ps_file) > 0) {
+                sub(/^[ \t]+/, "", line)
+                gsub(/[ \t]+/, " ", line)   # ps aligns columns; collapse runs
+                if (index(line, " ") == 0) continue
+                pid1 = substr(line, 1, index(line, " ") - 1); line = substr(line, index(line, " ") + 1)
+                if (index(line, " ") == 0) continue
+                ppid1 = substr(line, 1, index(line, " ") - 1); line = substr(line, index(line, " ") + 1)
+                if (index(line, " ") == 0) continue
+                stat1 = substr(line, 1, index(line, " ") - 1); cmd1 = substr(line, index(line, " ") + 1)
+                if (ppid1 + 0 > 1 && pid1 + 0 > 1) kids_of[ppid1] = kids_of[ppid1] pid1 sep stat1 sep cmd1 "\n"
+            }
+            close(ps_file)
+        }
+        # detected agents: pane root pid → agent pid and display name
+        # (claude, and the pid of the claude process for node /p/bin/claude)
+        ns2 = split(ENVIRON["agent_names"], AN, "\n")
+        for (i = 1; i <= ns2; i++) {
+            p = index(AN[i], sep); if (p < 1) continue
+            root = substr(AN[i], 1, p - 1); rest = substr(AN[i], p + 1)
+            p = index(rest, sep); if (p < 1) continue
+            apid[root] = substr(rest, 1, p - 1)
+            aname[root] = substr(rest, p + 1)
+        }
+        ns = split(ENVIRON["pane_statuses"], S, "\n")
+        for (i = 1; i <= ns; i++) {
+            p = index(S[i], sep)
+            if (p > 1) stat[substr(S[i], 1, p - 1)] = substr(S[i], p + 1)
+        }
+        if (mru_file != "") {
+            while ((getline pid < mru_file) > 0)
+                if (!(pid in seen)) { seen[pid] = 1; seq[++k] = pid }
+            close(mru_file)
+            for (i = k; i >= 1; i--) rank[seq[i]] = k - i + 1
+        }
+        mark_c = ESC "[1;34m"; mark_g = "↩"
+        mark_seq = mark_c mark_g rst
+    }
+    NF >= 8 {
+        id = $1; tgt = $2; ses = $3; widx = $4 + 0; wnm = $5; cmd = $6; det = $8
+        rawcmd = cmd
+        if ($10 in aname) cmd = aname[$10]
+        r = (id in rank) ? rank[id] : 1000000 + ++fresh
+        st = (id in stat) ? stat[id] : ""
+        wk = ses SUBSEP widx
+        if (!(ses in srank) || r < srank[ses]) { srank[ses] = r; star[ses] = tgt }
+        if (!(wk in wrank) || r < wrank[wk]) { wrank[wk] = r; wtar[wk] = tgt; wnum[wk] = widx }
+        wn[wk] = wnm
+        if (st == "running") cnt[ses, "r"]++
+        else if (st == "idle") cnt[ses, "i"]++
+        else if (st == "dead") cnt[ses, "d"]++
+        else if (st == "ask") cnt[ses, "a"]++
+        g = state_glyph(st)
+        # strip the default FMT prefix "cmd · "; index/substr are byte-based
+        # in bwk awk, and " · " is 4 bytes in UTF-8 — same byte math everywhere
+        tail = det
+        p = index(tail, " · ")
+        # a wrapped agent keeps the raw tmux command in the detail, so accept
+        # either form of the prefix
+        if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == rawcmd)) tail = substr(tail, p + 4)
+        tail = restyle(tail, $9)
+        tail = colorize(tail)
+        b[id] = cmd (g != "" ? " " g : "") " " dim "· " tail rst
+        pn[id] = r; pt[id] = tgt; pw[id] = wk
+        # the pane you came from: the most recently used pane that is not the
+        # current one. Only panes the MRU log knows count — a pane nobody
+        # ever switched to has no history to come from.
+        if (id in rank && tgt != cur && (!(id in lastseen) || r < lastr)) { lastseen[id] = 1; lastid = id; lastr = r }
+        # subprocess listing starts at the agent PROCESS when detection found
+        # one: the agent is the pane headline already, its workers are the
+        # interesting part. Without a detected agent pid, fall back to the
+        # root process of the pane.
+        kid[id] = (st != "" && st != "dead") ? (($10 in apid) ? apid[$10] : $10) : ""
+        if (excl_current && tgt == cur) {
+            # the current pane is never a pick target, but its window still
+            # shows it read-only: the window line carries the pane and its
+            # state next to the window name
+            ccmd[wk] = cmd; cgl[wk] = g; cbody[wk] = b[id]; ctgt[wk] = tgt
+            if (!(wk in wseen)) { wseen[wk] = 1; wslist[++m] = wk; wses[wk] = ses }
+            next
+        }
+        wpanes[wk] = wpanes[wk] (wpanes[wk] != "" ? "\n" : "") id
+        if (!(wk in wseen)) { wseen[wk] = 1; wslist[++m] = wk; wses[wk] = ses }
+    }
+    function wkey(wk) { return sprintf("%012d|%06d", wrank[wk], wnum[wk]) }
+    function pkey(id) { return sprintf("%012d|%s", pn[id], pt[id]) }
+    # every printed line counts: the marked row index is its position in
+    # the list the picker feeds to fzf
+    function emit(s) {
+        out_n++
+        if (mark_n == 0 && index(s, mark_seq) > 0) mark_n = out_n
+        print s
+    }
+    # descendants of an agent pane, walked breadth-first from the ps snapshot;
+    # each line keeps the pane jump target so picking a subprocess lands in
+    # that pane. Cap: first three plus a count line.
+    function print_kids(tgt, root, indent,    q, dp, qi, n, cur, arr, i, nn, p, kpid, kstat, kcmd, kcs, kg, total, show, pad, d) {
+        if (root == "" || !(root in kids_of)) return
+        q[1] = root; dp[1] = 1; qi = 1; n = 1; total = 0
+        while (qi <= n) {
+            cur = q[qi]; cdp = dp[qi]; qi++
+            nn = split(kids_of[cur], arr, "\n")
+            for (i = 1; i <= nn; i++) {
+                if (arr[i] == "") continue
+                p = index(arr[i], sep); kpid = substr(arr[i], 1, p - 1); arr[i] = substr(arr[i], p + 1)
+                p = index(arr[i], sep); kstat = substr(arr[i], 1, p - 1); kcmd = substr(arr[i], p + 1)
+                total++
+                if (total <= 3) {
+                    kcs = substr(kstat, 1, 1)
+                    kg = kcs == "Z" ? dead_c "✝" : kcs == "R" ? run_c "▸" : kcs == "T" ? parked_c "⏸" : dim "·"
+                    show = substr(kcmd, 1, 56)
+                    # one two-space step per tree level below the agent
+                    pad = "    "
+                    for (d = 1; d < cdp; d++) pad = pad "  "
+                    emit(tgt sep indent pad dim "└" rst " " kg rst " " dim show (length(kcmd) > 56 ? "…" : "") rst sep "x:" tgt ":" total)
+                }
+                n++; q[n] = kpid; dp[n] = cdp + 1
+            }
+        }
+        if (total > 3) emit(tgt sep indent "    " dim "└ +" total - 3 " subprocesses" rst sep "x:" tgt ":+")
+    }
+    END {
+        # the marked pane carries its marker in the body, so the row that
+        # shows it is the row the cursor belongs on
+        if (lastid != "") b[lastid] = mark_c mark_g rst " " b[lastid]
+        ns = 0
+        for (s in srank) slist[++ns] = s
+        for (i = 1; i <= ns; i++) for (j = i + 1; j <= ns; j++)
+            if (sprintf("%012d%s", srank[slist[j]], slist[j]) < sprintf("%012d%s", srank[slist[i]], slist[i])) { t = slist[i]; slist[i] = slist[j]; slist[j] = t }
+        for (si = 1; si <= ns; si++) {
+            s = slist[si]
+            counts = ""
+            # A space between the glyph and its count: the braille spinner is
+            # a wide character and crowds the digit next to it.
+            if (cnt[s, "r"]) counts = counts " " run_c "⣽ " cnt[s, "r"] rst
+            if (cnt[s, "i"]) counts = counts " " idle_c "✓ " cnt[s, "i"] rst
+            if (cnt[s, "a"]) counts = counts " " ask_c "❓ " cnt[s, "a"] rst
+            if (cnt[s, "d"]) counts = counts " " dead_c "✝ " cnt[s, "d"] rst
+            emit(star[s] sep bold "▸ " s rst counts sep "s:" s)
+            nw = 0
+            for (x = 1; x <= m; x++) if (wses[wslist[x]] == s) wkeys[++nw] = wslist[x]
+            for (i = 1; i <= nw; i++) for (j = i + 1; j <= nw; j++)
+                if (wkey(wkeys[j]) < wkey(wkeys[i])) { t = wkeys[i]; wkeys[i] = wkeys[j]; wkeys[j] = t }
+            for (wi = 1; wi <= nw; wi++) {
+                wk = wkeys[wi]
+                np = split(wpanes[wk], plist, "\n")
+                for (i = 1; i <= np; i++) for (j = i + 1; j <= np; j++)
+                    if (pkey(plist[j]) < pkey(plist[i])) { t = plist[i]; plist[i] = plist[j]; plist[j] = t }
+                wb = (wi == nw) ? "└" : "├"
+                # read-only annotation: the current pane, which is excluded
+                # from the pickable rows, shown next to the window name
+                extra = ""
+                if (wk in ccmd && np > 0) extra = " " act_c "●" rst " " dim ccmd[wk] rst (cgl[wk] != "" ? " " cgl[wk] : "") rst
+                if (np == 0) {
+                    # the window holds only the current pane: show it inline
+                    emit(ctgt[wk] sep "  " wb " " ital wnum[wk] " " wn[wk] rst dim " ─ " rst cbody[wk] sep "w:" s ":" wnum[wk])
+                } else if (np == 1 && !(wk in ccmd)) {
+                    emit(wtar[wk] sep "  " wb " " ital wnum[wk] " " wn[wk] rst dim " ─ " rst b[plist[1]] extra sep "w:" s ":" wnum[wk])
+                    print_kids(pt[plist[1]], kid[plist[1]], "  ")
+                } else {
+                    emit(wtar[wk] sep "  " wb " " ital wnum[wk] " " wn[wk] rst extra sep "w:" s ":" wnum[wk])
+                    for (pi = 1; pi <= np; pi++) {
+                        pb = (pi == np) ? "└" : "├"
+                        prefix = (wi == nw) ? "      " : "  │   "
+                        emit(pt[plist[pi]] sep prefix pb " " b[plist[pi]] sep "p:" pt[plist[pi]])
+                        print_kids(pt[plist[pi]], kid[plist[pi]], prefix)
+                    }
+                }
+            }
+        }
+        # the row index of the marked pane, for the picker to open on it
+        if (mark_file != "") print mark_n + 0 > mark_file
+    }'
+}
+
+# The pickable rows: one line per pane, MRU ordered, with the session and
+# window it lives in as context. No session or window headers, no subprocess
+# lines — only rows that jump somewhere.
+render_picks() {
+    spin_frame
+    printf '%s\n' "$panes_raw" | awk -v sep="$sep" \
+        -v mru_file="$mru_file" \
+        -v excl_current=$([[ -z "$TMUX_FZF_SWITCH_CURRENT" ]] && echo 1 || echo 0) \
+        -v spin_frame="$spin_frame_now" \
+        -v cur="$current_pane" "$dir_shrink"'
+    BEGIN {
+        FS = sep
+        ns2 = split(ENVIRON["agent_names"], AN, "\n")
+        for (i = 1; i <= ns2; i++) {
+            p = index(AN[i], sep); if (p < 1) continue
+            root = substr(AN[i], 1, p - 1); rest = substr(AN[i], p + 1)
+            p = index(rest, sep); if (p < 1) continue
+            aname[root] = substr(rest, p + 1)
+        }
+        ns = split(ENVIRON["pane_statuses"], S, "\n")
+        for (i = 1; i <= ns; i++) {
+            p = index(S[i], sep)
+            if (p > 1) stat[substr(S[i], 1, p - 1)] = substr(S[i], p + 1)
+        }
+        if (mru_file != "") {
+            while ((getline pid < mru_file) > 0)
+                if (!(pid in seen)) { seen[pid] = 1; seq[++k] = pid }
+            close(mru_file)
+            for (i = k; i >= 1; i--) rank[seq[i]] = k - i + 1
+        }
+    }
+    NF >= 8 {
+        id = $1; tgt = $2; ses = $3; widx = $4 + 0; wnm = $5; cmd = $6; det = $8
+        rawcmd = cmd
+        if ($10 in aname) cmd = aname[$10]
+        r = (id in rank) ? rank[id] : 1000000 + ++fresh
+        st = (id in stat) ? stat[id] : ""
+        g = state_glyph(st)
+        tail = det
+        p = index(tail, " · ")
+        if (p > 1 && (substr(tail, 1, p - 1) == cmd || substr(tail, 1, p - 1) == rawcmd)) tail = substr(tail, p + 4)
+        tail = colorize(restyle(tail, $9))
+        body = cmd (g != "" ? " " g : "") " " dim "· " tail rst
+        if (excl_current && tgt == cur) next
+        n++
+        prow[n] = tgt sep dim ses " ▸ " ital widx " " wnm rst " " body sep "p:" tgt
+        pkey[n] = sprintf("%012d|%s", r, tgt)
+    }
+    END {
+        for (i = 1; i <= n; i++) for (j = i + 1; j <= n; j++)
+            if (pkey[j] < pkey[i]) { t = prow[i]; prow[i] = prow[j]; prow[j] = t; t = pkey[i]; pkey[i] = pkey[j]; pkey[j] = t }
+        for (i = 1; i <= n; i++) print prow[i]
+    }'
+}
+
+# Glyph legend for the tree header: only the states this tree actually shows,
+# so the key teaches the vocabulary without spending attention (or a row) on
+# marks that are not on screen. ANSI is fine — the tree picker runs --ansi.
+render_legend() {
+    local states legend
+    states=" $(printf '%s' "$statuses" | cut -d"$sep" -f2 2>/dev/null | tr '\n' ' ') "
+    legend=""
+    [[ "$states" == *" running "* ]] && legend+=$'\e[1;33m⣽\e[0m busy  '
+    [[ "$states" == *" idle "* ]] && legend+=$'\e[32m✓\e[0m done  '
+    [[ "$states" == *" ask "* ]] && legend+=$'\e[1;31m❓\e[0m waiting  '
+    [[ "$states" == *" wait "* ]] && legend+=$'\e[36m⏳\e[0m timer  '
+    [[ "$states" == *" parked "* ]] && legend+=$'\e[2m⏸\e[0m parked  '
+    [[ "$states" == *" dead "* ]] && legend+=$'\e[2;31m✝\e[0m dead  '
+    legend+=$'\e[1;32m●\e[0m current'
+    [[ "$panes_raw" == *"󰩨"* ]] && legend+=$'  \e[1;35m󰩨\e[0m zoomed'
+    printf '%s' "$legend"
+}
+
+# ---------------------------------------------------------------------------
+# Modes.
+# ---------------------------------------------------------------------------
+
+# [cancel] renders like an action, not an item; field 1 stays the literal
+# target the handler compares against, only the displayed field is styled.
+cancel_row="[cancel]${sep}"$'\033[2;3m[cancel]\033[0m'"${sep}cancel"
+
+# the shape a query asks for: the tree while nothing is typed, the pickable
+# rows as soon as there is something to match. It sets a variable instead of
+# printing, so the callers do not pay for a subshell.
+want_list=""
+list_for() {
+    if [[ -z "$1" ]]; then want_list=tree; else want_list=picks; fi
+}
+
+# cache_write <name> <content> — keep a rendered list for the next render.
+# The write goes through a temp file and a rename, so a reader never sees a
+# half-written list.
+cache_write() {
+    [[ -d "$cache_dir" ]] || return 0
+    printf '%s\n' "$2" 2>/dev/null > "$cache_dir/$1.tmp" && mv -f "$cache_dir/$1.tmp" "$cache_dir/$1" 2>/dev/null
+}
+
+# The jump target of every pane and the pane id behind it: the picker needs
+# the id to record the pick in the MRU log.
+render_ids() {
+    printf '%s\n' "$panes_raw" | awk -v sep="$sep" 'BEGIN { FS = sep; OFS = sep } NF >= 2 { print $2, $1 }'
+}
+
+# render_fresh — recompute the snapshot and both lists, cache them and print
+# the one the query asks for.
+render_fresh() {
+    local want tree_rows picks_rows
+    list_for "$query"
+    want="$want_list"
+    compute_snapshot
+    tree_rows="$(render_tree)"
+    picks_rows="$(render_picks)"
+    cache_write tree "$tree_rows"
+    cache_write picks "$picks_rows"
+    cache_write legend "$(render_legend)"
+    cache_write ids "$(render_ids)"
+    cache_write stamp "$(date +%s)"
+    if [[ "$want" == "tree" ]]; then
+        printf '%s\n%s\n' "$tree_rows" "$cancel_row"
+    else
+        printf '%s\n%s\n' "$picks_rows" "$cancel_row"
+    fi
+}
+
+# render_cached — print the cached list, recomputing it when it grew stale.
+render_cached() {
+    local want stamp now
+    list_for "$query"
+    want="$want_list"
+    stamp=0
+    [[ -f "$cache_dir/stamp" ]] && stamp="$(cat "$cache_dir/stamp" 2>/dev/null)"
+    [[ "$stamp" =~ ^[0-9]+$ ]] || stamp=0
+    now=$(date +%s)
+    if [[ ! -f "$cache_dir/$want" ]] || (( now - stamp > refresh_secs )); then
+        render_fresh
+    else
+        cat "$cache_dir/$want"
+        printf '%s\n' "$cancel_row"
+    fi
+}
+
+# render_tick — one animation frame: the cached list with the spinner moved
+# on. Nothing is asked of tmux here — the board refresh owns the states, the
+# tick only moves the spinner — so a frame costs a file read and a
+# substitution.
+render_tick() {
+    local frame content f
+    list_for "$query"
+    if [[ ! -f "$cache_dir/$want_list" ]]; then
+        render_fresh
+        return
+    fi
+    spin_advance
+    frame="$spin_frame_now"
+    content=""
+    IFS= read -r -d '' content < "$cache_dir/$want_list" 2>/dev/null || true
+    for f in "${spin_frames[@]}"; do
+        content="${content//"$f"/"$frame"}"
+    done
+    printf '%s' "$content"
+    printf '%s\n' "$cancel_row"
+}
+
+case "$mode" in
+    flat)
+        compute_snapshot
+        render_flat
+        ;;
+    tick)
+        render_tick
+        ;;
+    refresh)
+        render_fresh
+        ;;
+    auto)
+        render_cached
+        ;;
+    *)
+        echo "usage: .pane-render refresh|auto|tick [query] | flat" >&2
+        exit 1
+        ;;
+esac
+[[ -n "$ps_tmp" ]] && rm -f "$ps_tmp"

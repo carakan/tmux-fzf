@@ -61,11 +61,13 @@ ops:0.0
 
 # Style: session lines bold with state counts, agent glyphs on agent panes,
 # nothing on plain panes; merge marker on single-pane windows
-assert_contains "session line bold with counts" "$(printf '\033[1m▸ dev\033[0m \033[1;33m⣽1\033[0m')" "$STDIN"
-assert_contains "ops session shows its idle count" "$(printf '\033[1m▸ ops\033[0m \033[32m✓1\033[0m')" "$STDIN"
+assert_contains "session line bold with counts" "$(printf '\033[1m▸ dev\033[0m \033[1;33m⣽ 1\033[0m')" "$STDIN"
+assert_contains "ops session shows its idle count" "$(printf '\033[1m▸ ops\033[0m \033[32m✓ 1\033[0m')" "$STDIN"
 assert_contains "running agent pane carries spinner" "claude $(printf '\033[1;33m⣽\033[0m')" "$STDIN"
 assert_contains "idle agent pane carries check" "claude $(printf '\033[32m✓\033[0m')" "$STDIN"
-assert_contains "single-pane window merged with its pane" "$(printf '\033[2m ─ \033[0mhtop')" "$STDIN"
+# the pane you came from (the most recently used pane that is not the current
+# one) is marked, so the merge marker is followed by the marker, not the pane
+assert_contains "single-pane window merged with its pane" "$(printf '\033[2m ─ \033[0m\033[1;34m↩\033[0m htop')" "$STDIN"
 line=$(printf '%s\n' "$STDIN" | grep 'htop')
 [[ "$line" != *"⣽"* && "$line" != *"✓"* ]] \
     && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   non-agent pane has no state glyph"; } \
@@ -156,7 +158,7 @@ printf 'done\n' > "$TAS/panes/dev_%3.status"   # %3's capture shows a spinner - 
 HOME="$SANDBOX" TMUX_FZF_MRU=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 STDIN5=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-5" | sed 1d)
 assert_contains "sidecar ask state rendered" "claude $(printf '\033[1;31m❓\033[0m')" "$STDIN5"
-assert_contains "ops session counts the ask" "$(printf '\033[1m▸ ops\033[0m \033[1;31m❓1\033[0m')" "$STDIN5"
+assert_contains "ops session counts the ask" "$(printf '\033[1m▸ ops\033[0m \033[1;31m❓ 1\033[0m')" "$STDIN5"
 line=$(printf '%s\n' "$STDIN5" | grep 'w3')
 assert_contains "exact done beats spinner inference" "claude $(printf '\033[32m✓\033[0m')" "$line"
 [[ "$line" != *"⣽"* ]] \
@@ -293,5 +295,96 @@ out=$("$PWD/scripts/.preview" "dev:2.2: htop · ~/w2" 2>&1)
 assert_eq "preview parses flat line" "CAPTURED:capture-pane -ep -t dev:2.2" "$out"
 out=$("$PWD/scripts/.preview" "$(printf '[cancel]\037[cancel]')" 2>&1)
 assert_eq "preview skips cancel" "" "$out"
+
+# The pane you came from: the most recently used pane that is not the current
+# one. With %2 as the newest entry that is dev:2.2 — the tree marks it with
+# ↩ and the picker opens with the cursor on its row, so Enter goes back
+# where the user was.
+printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-pane-mru"
+stub_fzf_pick "$SANDBOX/fzf-dump-17"
+"$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+ARGV17=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-17")
+STDIN17=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-17" | sed 1d)
+assert_contains "last pane marked in the tree" "$(printf '\033[1;34m↩\033[0m htop')" "$STDIN17"
+assert_contains "cursor opens on the marked row" "<start:pos(2)>" "$ARGV17"
+assert_contains "typing swaps in the pickable rows" "change:reload(" "$ARGV17"
+assert_contains "the board refreshes on its own" "every(2):reload(" "$ARGV17"
+
+# A query turns the tree into the pickable rows: one line per pane, MRU
+# ordered, without the session and window headers and without the subprocess
+# lines — only rows that jump somewhere.
+printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-pane-mru"
+PICKS=$("$PWD/scripts/.pane-render" auto "claude" 2>/dev/null)
+assert_eq "picks list holds only pickable panes" \
+"dev:2.2
+dev:2.0
+dev:2.3
+ops:0.1
+ops:0.0
+[cancel]" "$(printf '%s\n' "$PICKS" | cut -d"$sep" -f1)"
+printf '%s\n' "$PICKS" | grep -q "$(printf '\033[1m▸')" \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL session header leaked into the picks list"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   no session header in the picks list"; }
+printf '%s\n' "$PICKS" | grep -q "$(printf '\033[2m└\033[0m')" \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL subprocess row leaked into the picks list"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   no subprocess row in the picks list"; }
+assert_contains "picks rows name their session and window" "$(printf '\033[2mdev ▸ \033[3m2 w2\033[0m')" "$PICKS"
+
+# An fzf too old for the timer event keeps the static tree: the picker still
+# works, it just does not refresh on its own.
+stub_fzf_pick "$SANDBOX/fzf-dump-18"
+STUB_FZF_VERSION=0.60.0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+ARGV18=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-18")
+grep -q 'every(' <<< "$ARGV18" \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL timer bound on an fzf without it"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   no timer bind on an old fzf"; }
+grep -q 'id-nth' <<< "$ARGV18" \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL id-nth bound on an fzf without it"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   no id-nth bind on an old fzf"; }
+assert_contains "old fzf still opens on the marked row" "<start:pos(2)>" "$ARGV18"
+
+# join keeps its tree static while you type — a reload would drop the rows
+# you marked — but the board still refreshes, and the refresh matches the
+# marked rows by their row id, so they survive it.
+stub_fzf_pick "$SANDBOX/fzf-dump-19"
+"$PWD/scripts/pane.sh" join >/dev/null 2>&1
+ARGV19=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-19")
+grep -q 'change:' <<< "$ARGV19" \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL join tree reloaded while typing"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   join tree stays static while typing"; }
+assert_contains "join board refreshes synchronously" "every(2):reload-sync(" "$ARGV19"
+assert_contains "join rows carry a stable id for the reload" "<--id-nth=3>" "$ARGV19"
+
+# The animation: the busy glyph is a spinner frame, and the picker advances
+# it between two board refreshes (fzf >= 0.73 for the timer event).
+assert_contains "the board animates between refreshes" "every(0.1):reload(" "$ARGV17"
+assert_contains "fzf animates its own loading indicator" "<--spinner=⣽⣾⣻⣟⣏⣧⣦⣤>" "$ARGV17"
+
+# A tick moves the spinner on: two ticks in a row show two different frames,
+# and the frame is always one of the eight.
+TICKDIR="$SANDBOX/tick"
+mkdir -p "$TICKDIR"
+export TMUX_FZF_PANE_CACHE="$TICKDIR"
+"$PWD/scripts/.pane-render" refresh >/dev/null 2>&1
+f1=$("$PWD/scripts/.pane-render" tick "" | grep -o '⣽\|⣾\|⣻\|⣟\|⣏\|⣧\|⣦\|⣤' | head -1)
+f2=$("$PWD/scripts/.pane-render" tick "" | grep -o '⣽\|⣾\|⣻\|⣟\|⣏\|⣧\|⣦\|⣤' | head -1)
+[[ -n "$f1" && -n "$f2" && "$f1" != "$f2" ]] \
+    && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a tick moves the spinner on"; } \
+    || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the spinner did not move ($f1 -> $f2)"; }
+unset TMUX_FZF_PANE_CACHE
+
+# The frame rate is a knob: a custom interval shows up in the timer bind,
+# and 0 freezes the spinner while the board keeps refreshing.
+stub_fzf_pick "$SANDBOX/fzf-dump-20"
+TMUX_FZF_PANE_SPINNER=0.5 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+ARGV20=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-20")
+assert_contains "the frame rate is configurable" "every(0.5):reload(" "$ARGV20"
+stub_fzf_pick "$SANDBOX/fzf-dump-21"
+TMUX_FZF_PANE_SPINNER=0 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+ARGV21=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-21")
+grep -q 'every(0)' <<< "$ARGV21" \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the spinner froze but its tick still runs"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   a zero interval freezes the spinner"; }
+assert_contains "the board still refreshes while frozen" "every(2):reload(" "$ARGV21"
 
 finish "pane.t.sh"

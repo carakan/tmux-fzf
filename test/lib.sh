@@ -104,7 +104,12 @@ PSTUB
 stub_fzf_pick() {
     cat > "$STUB_BIN/fzf" <<STUB
 #!/usr/bin/env bash
-stdin_copy="${TMPDIR:-/tmp}/fzf-stub-stdin.$$"
+# fzf --version asks for the version without reading a list; the stub
+# reports one (STUB_FZF_VERSION) so the picker can gate its features.
+case "\$1" in
+  --version) echo "\${STUB_FZF_VERSION:-0.76.0} (stub)"; exit 0 ;;
+esac
+stdin_copy="\${TMPDIR:-/tmp}/fzf-stub-stdin.$$"
 cat > "\$stdin_copy"
 {
     echo "== ARGV"
