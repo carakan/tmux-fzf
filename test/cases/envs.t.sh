@@ -9,7 +9,7 @@ out=$(bash -c '
     FZF_DEFAULT_OPTS="--no-bold"
     source "'"$REPO_ROOT"'/scripts/.envs"
     printf "%s\n%s" "$FZF_DEFAULT_OPTS" "$(printf "%s\n" "${TMUX_FZF_PREVIEW_OPTIONS[@]}")"')
-assert_contains "desktop geometry prepended first" "--tmux center,62%,38% -m --preview-window :follow --no-bold" "$out"
+assert_contains "desktop geometry prepended first" "--tmux center,62% -m --preview-window :follow --no-bold" "$out"
 assert_contains "preview window default in env" "--preview-window :follow" "$out"
 assert_contains "preview command in options" "$REPO_ROOT/scripts/.preview {}" "$out"
 
@@ -32,7 +32,7 @@ out=$(bash -c '
     source "'"$REPO_ROOT"'/scripts/.envs"
     printf "%s" "$FZF_DEFAULT_OPTS"')
 assert_eq "user preview window comes after the default" \
-    "--tmux center,62%,38% -m --preview-window :follow --preview-window right:60%:wrap-word" "$out"
+    "--tmux center,62% -m --preview-window :follow --preview-window right:60%:wrap-word" "$out"
 
 # Compact client: near-fullscreen geometry + inline info, preview command off,
 # and the chrome-strip APPENDED after the user's options so it wins there —
@@ -67,7 +67,7 @@ out=$(bash -c '
     TMUX_FZF_CLIENT_WIDTH=weird TMUX_FZF_CLIENT_HEIGHT=20
     source "'"$REPO_ROOT"'/scripts/.envs"
     printf "%s" "$FZF_DEFAULT_OPTS"')
-assert_contains "non-numeric dimensions fall back to desktop" "--tmux center,62%,38%" "$out"
+assert_contains "non-numeric dimensions fall back to desktop" "--tmux center,62%" "$out"
 
 # TMUX_FZF_PREVIEW=0: preview command gone, no window default injected —
 # your own FZF_DEFAULT_OPTS preview (if any) applies untouched
@@ -77,7 +77,7 @@ out=$(bash -c '
     printf "arr:%d\n%s" "${#TMUX_FZF_PREVIEW_OPTIONS[@]}" "$FZF_DEFAULT_OPTS"')
 assert_eq "preview off: empty arrays, no follow default" \
     "arr:0
---tmux center,62%,38% -m" "$out"
+--tmux center,62% -m" "$out"
 
 # Client pinning: TMUX_FZF_CLIENT_ARG
 out=$(bash -c '

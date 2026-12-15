@@ -126,7 +126,7 @@ TMUX_FZF_MENU_POPUP_HEIGHT=50%
 
 Every picker opens as a tmux popup (`fzf --tmux`), which requires tmux ≥ 3.2; current fzf raises that to tmux ≥ 3.3. fzf ignores the popup flag entirely outside tmux, so the scripts also work from a bare shell.
 
-The default geometry is `center,62%,38%`, on compact clients `center,96%,88%` — see [Mobile and narrow clients](#mobile-and-narrow-clients). To change it, add your own `--tmux` flag to `FZF_DEFAULT_OPTS`, see [Fzf Behavior](#fzf-behavior).
+The default geometry is `center,62%` — width only; the height is fzf's own default, which fills the client — and `center,96%,88%` on compact clients, see [Mobile and narrow clients](#mobile-and-narrow-clients). To change it, add your own `--tmux` flag to `FZF_DEFAULT_OPTS`, see [Fzf Behavior](#fzf-behavior).
 
 # Customization
 
@@ -221,21 +221,18 @@ scripts/mru.sh file    # print the log path
 The plugin configures `fzf` through the very variable `fzf` already reads: every picker **prepends** its defaults to `FZF_DEFAULT_OPTS` —
 
 ```
---tmux center,62%,38% -m --preview-window :follow
+--tmux center,62% -m --preview-window :follow
 ```
 
 (`--tmux center,96%,88% -m --info=inline --padding 1,0,0,0` on compact clients) — and then your own `FZF_DEFAULT_OPTS` follows, where later occurrences win. To change the popup geometry or the preview window, add your own `--tmux` / `--preview-window` flag; to change anything else, add the flag. To list all available options, execute `fzf --help` in your shell.
 
-The pane tree is the one picker that sizes its popup to its content: the
-height grows to fit the number of tree lines (plus the header, the glyph
-legend and whatever border/footer/padding the effective options draw), never
-shrinking below the familiar 38%, and capped at 88% of the client so a huge
-tree still scrolls instead of overflowing. Width stays at the configured
-62%. This only happens when nothing else owns the geometry — a `--tmux` or
-`--popup` flag of your own, or the compact (phone) layout, keeps full control,
-and the tree header carries a key for only the state glyphs actually on
-screen (plus `● current` and `󰩨 zoomed` when relevant). The `[cancel]` row is
-dim italic, so it reads as an action instead of a target.
+The popup height is fzf's own: the plugin pins only the width (`62%`), so
+the popup opens at fzf's default height and tmux clamps it to the client. A
+`--tmux` or `--popup` flag of your own — or the compact (phone) layout —
+owns the geometry either way. The tree header carries a key for only the
+state glyphs actually on screen (plus `● current` and `󰩨 zoomed` when
+relevant). The `[cancel]` row is dim italic, so it reads as an action
+instead of a target.
 
 ### Sharing one set of options with your shell
 

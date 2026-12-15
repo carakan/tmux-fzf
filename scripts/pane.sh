@@ -113,41 +113,10 @@ else
         [[ -f "$pane_cache/index" ]] && cursor_row="$(cat "$pane_cache/index" 2>/dev/null)"
         [[ "$cursor_row" =~ ^[0-9]+$ ]] || cursor_row=0
 
-        # Content-fit popup: the desktop default (38% height) scrolls a tall
-        # tree and wastes space on a short one, so the tree asks for as many
-        # rows as it has lines. It only ever grows past the default —
-        # shrinking below the familiar box is not worth the surprise — and it
-        # stays out of the way when the user pinned a --tmux/--popup geometry
-        # or the compact layout owns the popup.
-        popup_geom=()
-        if [[ "${TMUX_FZF_POPUP_PINNED:-0}" == "0" && "${TMUX_FZF_COMPACT:-0}" != "1" ]]; then
-            client_h="${TMUX_FZF_CLIENT_HEIGHT:-}"
-            [[ "$client_h" =~ ^[0-9]+$ ]] ||
-                client_h=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG '#{client_height}' 2>/dev/null)
-            if [[ "$client_h" =~ ^[0-9]+$ ]] && (( client_h > 0 )); then
-                # Rows the popup needs beyond the list itself: input line,
-                # header, the legend when shown, plus whatever chrome the
-                # effective options add — border (2), footer (1, +1 with its
-                # own border) and the vertical padding. Slight over-estimates
-                # are harmless; an under-estimate would hide the last tree
-                # line.
-                chrome=4
-                [[ -n "$legend" ]] && chrome=$((chrome + 1))
-                [[ "$FZF_DEFAULT_OPTS" == *--border* ]] && chrome=$((chrome + 2))
-                if [[ "$FZF_DEFAULT_OPTS" == *--footer=* ]]; then
-                    chrome=$((chrome + 1))
-                    [[ "$FZF_DEFAULT_OPTS" == *--footer-border* ]] && chrome=$((chrome + 1))
-                fi
-                pad=$(printf '%s' "$FZF_DEFAULT_OPTS" | sed -n 's/.*--padding=\([0-9][0-9]*\).*/\1/p')
-                [[ "$pad" =~ ^[0-9]+$ ]] && chrome=$((chrome + pad * 2))
-                rows=$(( $(printf '%s\n' "$tree" | wc -l) + chrome ))
-                floor=$(( client_h * 38 / 100 ))
-                (( rows < floor )) && rows=$floor
-                cap=$(( client_h * 88 / 100 ))
-                (( rows > cap )) && rows=cap
-                popup_geom=(--tmux "center,${TMUX_FZF_POPUP_WIDTH:-62}%,$rows")
-            fi
-        fi
+        # The popup geometry belongs to the plugin defaults in .envs: width
+        # 62%, height left to fzf (its default fills the client). The tree no
+        # longer resizes the popup to its content; a --tmux/--popup the user
+        # pinned, or the compact layout, owns the geometry either way.
 
         # Binds:
         #   start:pos(N)      open with the cursor on the pane you came from
@@ -198,7 +167,7 @@ else
 
         target_origin=$(printf '%s\n' "$tree" | fzf --header "$tree_header" --sync --ansi --delimiter="$sep" --with-nth=2 \
             "${track[@]}" "${binds[@]}" "${spinner[@]}" \
-            "${popup_geom[@]}" "${TMUX_FZF_PREVIEW_OPTIONS[@]}")
+            "${TMUX_FZF_PREVIEW_OPTIONS[@]}")
         target=${target_origin%%"$sep"*}
     else
         panes="$("$CURRENT_DIR/.pane-render" flat)"

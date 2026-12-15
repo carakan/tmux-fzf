@@ -31,7 +31,7 @@ grep -q '<--preview-window>' "$SANDBOX/fzf-dump" \
 
 # fzf received the plugin geometry AND the follow default via the environment
 assert_contains "geometry and follow via FZF_DEFAULT_OPTS" "ENV
-  <--tmux center,62%,38% -m --preview-window :follow" "$(sed -n '/== ENV/,/== STDIN/p' "$SANDBOX/fzf-dump" | sed '$d')"
+  <--tmux center,62% -m --preview-window :follow" "$(sed -n '/== ENV/,/== STDIN/p' "$SANDBOX/fzf-dump" | sed '$d')"
 
 STDIN=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump" | sed 1d)
 
@@ -270,23 +270,27 @@ printf '%s\n' "$STDIN13" | grep -q '^dev:2.3.*      └ · bash' && printf '%s\n
     || { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL subprocess depth indent"; }
 stub_tmux
 
-# Popup sizing: the tree asks for a height that fits its lines, but only when
-# the user has not pinned a geometry and the compact layout is not in charge.
+# Popup geometry: the tree no longer resizes the popup to its content — the
+# plugin default (width 62%, fzf's default height) applies, a pinned
+# --tmux/--popup still wins by fzf's precedence, and the compact layout owns
+# the geometry outright.
 stub_fzf_pick "$SANDBOX/fzf-dump-14"
 TMUX_FZF_CLIENT_HEIGHT=40 TMUX_FZF_CLIENT_WIDTH=200 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
-assert_contains "tree popup sized to the tree" "<--tmux>" "$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-14")"
-assert_contains "tree popup keeps the desktop width" "center,62%," "$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-14")"
+ARGV14=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-14")
+ENV14=$(sed -n '/== ENV/,/== STDIN/p' "$SANDBOX/fzf-dump-14")
+grep -q -- '<--tmux' <<< "$ARGV14" \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL tree popup resized by the picker"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   tree popup geometry left to the defaults"; }
+assert_contains "tree popup keeps the desktop width" "center,62%" "$ENV14"
 stub_fzf_pick "$SANDBOX/fzf-dump-15"
 FZF_DEFAULT_OPTS="--tmux center,80%,50%" TMUX_FZF_CLIENT_HEIGHT=40 TMUX_FZF_CLIENT_WIDTH=200 \
     "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
-grep -q '<--tmux>' "$SANDBOX/fzf-dump-15" \
-    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL pinned popup geometry overridden"; } \
-    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   pinned popup geometry wins"; }
+ENV15=$(sed -n '/== ENV/,/== STDIN/p' "$SANDBOX/fzf-dump-15")
+assert_contains "a pinned geometry still reaches fzf" "center,80%,50%" "$ENV15"
 stub_fzf_pick "$SANDBOX/fzf-dump-16"
 TMUX_FZF_CLIENT_HEIGHT=20 TMUX_FZF_CLIENT_WIDTH=80 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
-grep -q '<--tmux>' "$SANDBOX/fzf-dump-16" \
-    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL compact layout got tree sizing"; } \
-    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   compact layout owns the geometry"; }
+ENV16=$(sed -n '/== ENV/,/== STDIN/p' "$SANDBOX/fzf-dump-16")
+assert_contains "compact layout owns the geometry" "center,96%,88%" "$ENV16"
 
 # .preview understands both line shapes: tree field 1 and flat "S:W.P: ..."
 out=$("$PWD/scripts/.preview" "$(printf 'dev:2.2\037▸ dev')" 2>&1)
