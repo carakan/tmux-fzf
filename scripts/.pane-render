@@ -141,8 +141,12 @@ mru_file=""
 panes_raw=""
 agent_names=""
 pane_statuses=""
-statuses=""
 ps_tmp=""
+
+# The busy vocabulary for the capture-pane heuristic: spinner frames and the
+# phrases agents print while working, as one ERE. Used unquoted in [[ =~ ]]
+# so the spaces inside "esc to interrupt" survive as regex text.
+busy_re='⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|⣾|⣽|⣻|⣿|⣯|⣷|⣟|✢|✳|✶|✻|✽|✦|esc to interrupt|Thinking'
 
 # The busy spinner: the frames the running glyph cycles through. The frame
 # lives in the cache dir as a counter, so a render and a tick always agree on
@@ -308,7 +312,14 @@ compute_snapshot() {
     tas_dir="$HOME/.cache/tmux-agent-status"
     [ -d "$tas_dir" ] || tas_dir=""
     tas_now=$(date +%s)
-    statuses=""
+    # The state resolution runs per pane on every refresh (every 2s and on
+    # every keystroke that recomputes), so the file reads are $(< file)
+    # builtins and the busy check is a bash regex — the tmux capture below is
+    # the only fork left. Note: $(< file) only reads without forking when it
+    # is the sole redirection; an inner 2>/dev/null degrades it to a null
+    # command that prints nothing, so missing files are guarded by -f tests
+    # instead.
+    pane_statuses=""
     while IFS="$sep" read -r pid _ptarget _psess _pwin _pwinname pcmd pdead _pdetail _ppath _proot; do
         state=""
         if [[ "$pdead" == "1" ]]; then
@@ -319,18 +330,23 @@ compute_snapshot() {
                     state=parked
                 else
                     if [[ -f "$tas_dir/wait/${_psess}_${pid}.wait" ]]; then
-                        expiry=$(cat "$tas_dir/wait/${_psess}_${pid}.wait" 2>/dev/null)
+                        expiry=$(< "$tas_dir/wait/${_psess}_${pid}.wait")
                         if [[ "$expiry" =~ ^[0-9]+$ ]] && (( expiry > tas_now )); then
                             state=wait
                         else
                             # expired: clean up exactly like their reader does
                             rm -f "$tas_dir/wait/${_psess}_${pid}.wait"
-                            [[ "$(cat "$tas_dir/panes/${_psess}_${pid}.status" 2>/dev/null)" == "wait" ]] &&
-                                printf 'done\n' > "$tas_dir/panes/${_psess}_${pid}.status"
+                            status_file="$tas_dir/panes/${_psess}_${pid}.status"
+                            status=""
+                            [[ -f "$status_file" ]] && status=$(< "$status_file")
+                            [[ "$status" == "wait" ]] && printf 'done\n' > "$status_file"
                         fi
                     fi
                     if [[ -z "$state" ]]; then
-                        case "$(cat "$tas_dir/panes/${_psess}_${pid}.status" 2>/dev/null)" in
+                        status_file="$tas_dir/panes/${_psess}_${pid}.status"
+                        status=""
+                        [[ -f "$status_file" ]] && status=$(< "$status_file")
+                        case "$status" in
                             working) state=running ;;
                             ask) state=ask ;;
                             wait) state=wait ;;
@@ -340,18 +356,16 @@ compute_snapshot() {
                 fi
             fi
             if [[ -z "$state" ]]; then
-                if tmux capture-pane -p -t "$pid" -S -5 2>/dev/null |
-                    grep -qE '⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|⣾|⣽|⣻|⣿|⣯|⣷|⣟|esc to interrupt|✢|✳|✶|✻|✽|✦|Thinking'; then
+                captured=$(tmux capture-pane -p -t "$pid" -S -5 2>/dev/null)
+                if [[ "$captured" =~ $busy_re ]]; then
                     state=running
                 else
                     state=idle
                 fi
             fi
         fi
-        [ -n "$state" ] && statuses+="${pid}${sep}${state}"$'\n'
+        [ -n "$state" ] && pane_statuses+="${pid}${sep}${state}"$'\n'
     done <<< "$panes_raw"
-    pane_statuses="$statuses"
-    export pane_statuses
 }
 
 # ---------------------------------------------------------------------------
@@ -608,8 +622,11 @@ render_picks() {
 # so the key teaches the vocabulary without spending attention (or a row) on
 # marks that are not on screen. ANSI is fine — the tree picker runs --ansi.
 render_legend() {
-    local states legend
-    states=" $(printf '%s' "$statuses" | cut -d"$sep" -f2 2>/dev/null | tr '\n' ' ') "
+    local states legend pid state
+    states=" "
+    while IFS="$sep" read -r pid state; do
+        [[ -n "$state" ]] && states+="$state "
+    done <<< "$pane_statuses"
     legend=""
     [[ "$states" == *" running "* ]] && legend+=$'\e[1;33m⣽\e[0m busy  '
     [[ "$states" == *" idle "* ]] && legend+=$'\e[32m✓\e[0m done  '
@@ -672,7 +689,7 @@ render_cached() {
     list_for "$query"
     want="$want_list"
     stamp=0
-    [[ -f "$cache_dir/stamp" ]] && stamp="$(cat "$cache_dir/stamp" 2>/dev/null)"
+    [[ -f "$cache_dir/stamp" ]] && stamp="$(< "$cache_dir/stamp")"
     [[ "$stamp" =~ ^[0-9]+$ ]] || stamp=0
     now=$(date +%s)
     if [[ ! -f "$cache_dir/$want" ]] || (( now - stamp > refresh_secs )); then

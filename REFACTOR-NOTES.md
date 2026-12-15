@@ -43,9 +43,17 @@ document = the exact state to resume from.
 
 ## Pending (in order)
 
-### 1. `.pane-render` batch 3 — status-loop fork cuts
+### 1. `.pane-render` batch 3 — status-loop fork cuts — DONE
 
-In `compute_snapshot`'s per-pane loop (~lines 285–322):
+Applied: `$(< file)` with `-f` guards (see the `$(< file 2>/dev/null)`
+finding below — inner redirects silently break it), one `busy_re` ERE used
+unquoted in `[[ =~ ]]` for the capture-pane busy check (phrases included;
+no more grep fork), accumulation straight into `pane_statuses` (the
+`statuses` variable and duplicate export are gone), `render_legend` reads
+`pane_statuses` with a builtin loop, and the `render_cached` stamp read is
+`$(< file)`. Suite green (82/84). The original plan, kept for reference:
+
+In `compute_snapshot`'s per-pane loop:
 
 - `expiry=$(cat "$tas_dir/wait/…")` and `case "$(cat "$tas_dir/panes/….status")"`
   → `$(< file)` (bash builtin, no fork). Guard with `2>/dev/null`; the
@@ -66,35 +74,46 @@ In `compute_snapshot`'s per-pane loop (~lines 285–322):
 Net effect: the 2-second refresh and every keystroke recompute stop forking
 `cat`/`grep` 3–5× per pane.
 
-### 2. `.envs` + `test/cases/envs.t.sh` — drop `TMUX_FZF_POPUP_PINNED`
+### 2. `.envs` + `test/cases/envs.t.sh` — drop `TMUX_FZF_POPUP_PINNED` — DONE
 
-Dead variable: delete its case block (~lines 76–79) and comment (73–75) in
-`.envs`, and the two `envs.t.sh` assertions "pinned popup and compact
-markers" / "unpinned popup marker" — **keep** the `$TMUX_FZF_POPUP_WIDTH`
-parts of those assertions (the marker printf strings reference the width).
+Dead variable removed (case block + comment); the envs test now asserts
+`TMUX_FZF_COMPACT`/`TMUX_FZF_POPUP_WIDTH` only ("compact marker and width
+knob" → "0 62"). Suite green.
 
-### 3. `scripts/window.sh` — merge link/move, native rename
+### 3. `scripts/window.sh` — merge link/move, native rename — DONE
 
-- The `link` and `move` branches are near-identical (both compute `cur_ses`,
-  dead `last_win_num`, grep -v current session, fzf pick, `src_win`; differ
-  only in `link-window`/`move-window`). Merge into one branch that runs the
-  second tmux subcommand from the action.
-- Delete the never-used `last_win_num=$(tmux list-windows | sort -r | sed …)`
-  in both.
-- Rename: replace the `/tmp/tmux_fzf_window_name` mkfifo + `split-window` +
-  `cat` apparatus with `tmux command-prompt -I "$cur_name" -p "New name: "
-  "rename-window -t '$win' '%%'"`. **UX change** (prompt line instead of a
-  30% split) — report to the user; trivially revertable.
+`link`/`move` merged into one branch running `tmux "$action"-window`; dead
+`last_win_num` deleted; rename now uses `tmux command-prompt -I "$cur_name"
+-p "Window name: " "rename-window -t '$target' '%%'"`.
 
-### 4. `scripts/session.sh` — one fork for the list, native prompts
+### 4. `scripts/session.sh` — one fork for the list, native prompts — DONE
 
-- Replace `tmux list-sessions | grep attached | grep -o … | sed …` (4 forks)
-  with one `tmux list-sessions -F '#{session_name}#{sep}#{session_attached}'`
-  + a single grep/awk.
-- New/rename via `command-prompt`:
-  `command-prompt -p "Session name: " "new-session -d -s '%%' \; switch-client -t '%%'"`
-  and `command-prompt -I "$old" -p "New name: " "rename-session -t '$target' '%%'"`,
-  dropping the `/tmp/tmux_fzf_session_name` fifo.
+Detach branch: one `tmux list-sessions -F '#{session_name} #{session_attached}'`
++ awk set filter (the old `grep "^$multi-line-list"` only ever matched one
+attached name). New: `command-prompt -p "Session name: " "new-session -d -s
+'%%' ; switch-client -t '%%'"`. Rename: `command-prompt -I "$target" -p "New
+name: " "rename-session -t '$target' '%%'"`.
+
+### Empirical tmux facts (verified on tmux 3.8a this machine, 2026-12-15)
+
+- **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown
+  flag"). `TMUX_FZF_CLIENT_ARG` carries `-c`, so build `cp_client="-t
+  $TMUX_FZF_CLIENT"` separately when pinning the client.
+- **Bare `;` is the command separator in tmux-parsed command strings**
+  (command-prompt templates, source-file lines). `\;` is NOT — it becomes a
+  literal token and the rest of the sequence dies (verified via source-file:
+  `run-shell A \; run-shell B` produced only A's output). The old handoff
+  sketch's `\;` was wrong; the committed code uses bare `;`.
+- **`tmux -c <string>` runs the string through the user's login shell** (not
+  as tmux commands) — that is what menu.sh's `tmux -c {}` relies on; keep it.
+- **`$(< file 2>/dev/null)` returns EMPTY even when the file exists** (bash
+  5.3): `$(< file)` is an optimization that only applies when the stdin
+  redirection is the sole redirection; adding `2>/dev/null` degrades it to a
+  null command. Use `-f` guards + bare `$(< file)` (already applied in
+  `.pane-render` batch 3).
+- `command-prompt` with no attached client → "no current client"; via
+  `run-shell -b` it falls back to the most recently active client, which is
+  why `cp_client` pinning matters with multiple clients.
 
 ### 5. `scripts/menu.sh` — single-pass parser
 

@@ -68,15 +68,9 @@ fi
 # unless you set TMUX_FZF_PREVIEW=0 (after which even your own --preview
 # command, if you have one, applies untouched).
 #
-# Two internal facts are kept for the pickers, read before the plugin's own
+# One internal fact is kept for the pickers, read before the plugin's own
 # options are prepended:
-#   TMUX_FZF_POPUP_PINNED=1  the user pinned a --tmux/--popup geometry; it
-#                            wins over the plugin default by fzf precedence
 #   TMUX_FZF_COMPACT=1       the compact layout owns the geometry already
-case "${FZF_DEFAULT_OPTS-}" in
-  *--tmux*|*--popup*) TMUX_FZF_POPUP_PINNED=1 ;;
-  *) TMUX_FZF_POPUP_PINNED=0 ;;
-esac
 TMUX_FZF_COMPACT="$compact_client"
 # Desktop popup width in percent. Height is deliberately left to fzf: with no
 # size given for it, fzf's default fills the client, so the popup is as tall

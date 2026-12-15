@@ -25,22 +25,16 @@ else
 fi
 
 [[ "$action" == "[cancel]" || -z "$action" ]] && exit
-if [[ "$action" == "link" ]]; then
+if [[ "$action" == "link" || "$action" == "move" ]]; then
+    # link-window and move-window differ only in the tmux subcommand: one
+    # picker pass, then "$action"-window. (The old branches each computed a
+    # last_win_num that nothing ever read.)
     cur_ses=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG | sed -e 's/^.//' -e 's/].*//')
-    last_win_num=$(tmux list-windows | sort -r | sed '2,$d' | sed 's/:.*//')
     windows=$(echo "$windows" | grep -v "^$cur_ses")
     src_win_origin=$(printf "%s\n[cancel]" "$windows" | fzf --header 'Select source window.' "${TMUX_FZF_PREVIEW_OPTIONS[@]}")
     [[ "$src_win_origin" == "[cancel]" || -z "$src_win_origin" ]] && exit
     src_win=$(echo "$src_win_origin" | sed 's/: .*//')
-    tmux link-window -a -s "$src_win" -t "$cur_ses"
-elif [[ "$action" == "move" ]]; then
-    cur_ses=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG | sed -e 's/^.//' -e 's/].*//')
-    last_win_num=$(tmux list-windows | sort -r | sed '2,$d' | sed 's/:.*//')
-    windows=$(echo "$windows" | grep -v "^$cur_ses")
-    src_win_origin=$(printf "%s\n[cancel]" "$windows" | fzf --header 'Select source window.' "${TMUX_FZF_PREVIEW_OPTIONS[@]}")
-    [[ "$src_win_origin" == "[cancel]" || -z "$src_win_origin" ]] && exit
-    src_win=$(echo "$src_win_origin" | sed 's/: .*//')
-    tmux move-window -a -s "$src_win" -t "$cur_ses"
+    tmux "$action"-window -a -s "$src_win" -t "$cur_ses"
 else
     if [[ "$action" == "kill" ]]; then
         fzf_header=(--header 'Select target window(s). Press TAB to mark multiple items.')
@@ -61,14 +55,15 @@ else
     if [[ "$action" == "kill" ]]; then
         echo "$target" | sort -r | while IFS= read -r w; do tmux unlink-window -k -t "$w"; done
     elif [[ "$action" == "rename" ]]; then
-        mkfifo /tmp/tmux_fzf_window_name
-        tmux split-window -v -l 30% -b "bash -c 'printf \"Window Name: \" && read window_name && echo \"\$window_name\" > /tmp/tmux_fzf_window_name'" &
-        window_name=$(cat /tmp/tmux_fzf_window_name)
-        rm /tmp/tmux_fzf_window_name
-        if [ -z "$window_name" ]; then
-            exit
-        fi
-        tmux rename-window -t "$target" "$window_name"
+        # command-prompt replaces the mkfifo+split-window apparatus: the fixed
+        # /tmp path collided across tmux servers and users, and a stale fifo
+        # misbehaved. command-prompt pins the client with -t (not the -c that
+        # TMUX_FZF_CLIENT_ARG carries) and pre-fills the current name.
+        cur_name=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG -t "$target" '#{window_name}')
+        cp_client=""
+        [ -n "$TMUX_FZF_CLIENT" ] && cp_client="-t $TMUX_FZF_CLIENT"
+        tmux command-prompt $cp_client -I "$cur_name" -p "Window name: " \
+            "rename-window -t '$target' '%%'"
     elif [[ "$action" == "swap" ]]; then
         windows=$(echo "$windows" | grep -v "^$target")
         target_swap_origin=$(printf "%s\n[cancel]" "$windows" | fzf --header 'Select another target window.' "${TMUX_FZF_PREVIEW_OPTIONS[@]}")
