@@ -172,7 +172,7 @@ On desktop clients your options keep winning: `fzf` applies `FZF_DEFAULT_OPTS` w
 
 The tree is a **live board**: while it is open it re-reads the panes every couple of seconds, so a spinner that turns into a check mark shows up without reopening the picker. The first keystroke turns the board into a plain list of **pickable targets** — one line per pane, most recently used first, with the session and window it lives in as context. The session and window headers and the subprocess lines are decoration; while searching they only get in the way, so they go away.
 
-The board also marks **the pane you came from** — the most recently used pane that is not the current one — with `↩`, and opens with the cursor on it. Press Enter and you are back where you were, the way tmux's `prefix` + `;` (last-pane) takes you back; open it again and Enter cycles between the two panes. With `TMUX_FZF_MRU=0` there is no history to come from, so nothing is marked.
+The board also marks **the pane you came from** — the most recently used pane that is not the current one — with a yellow ``, and opens with the cursor on it. Press Enter and you are back where you were, the way tmux's `prefix` + `;` (last-pane) takes you back; open it again and Enter cycles between the two panes. With `TMUX_FZF_MRU=0` there is no recency history, so the marker falls back to tmux's own previously-active pane (`{last}` — the same pane `last-pane` selects).
 
 The busy glyph **spins**: the frames of the braille spinner (`⣽⣾⣻⣟⣏⣧⣦⣤`) turn in the tree while the board is open, so a running agent is visibly running. The frames are cheap — a frame re-reads the cached list and moves the spinner on, without asking tmux anything — and fzf's own loading indicator borrows the same glyphs (fzf ≥ 0.76), so the tree and the spinner speak one language.
 
@@ -187,7 +187,7 @@ States are inferred when the picker opens, from the pane itself — no daemon, n
 | `⏸` dim | agent parked by tmux-agent-status |
 | `✝` red | dead pane (from tmux's `pane_dead`) |
 | *(none)* | plain pane — no state is invented for it |
-| `↩` blue | the pane you came from — the most recently used pane that is not the current one |
+| `` yellow | the pane you came from — the most recently used pane that is not the current one, or tmux's `{last}` pane when the MRU log is off or empty |
 
 Sessions show aggregate counts (`⣽ 1 ✓ 2 ❓ 1`, a space between each glyph and its count); single-pane windows collapse into one line; lines are styled with bold sessions and italic windows, searchable like any fzf list.
 
@@ -362,6 +362,16 @@ By default, the current session, window, and pane, are not listed among the swit
 ```tmux
 TMUX_FZF_SWITCH_CURRENT=1
 ```
+
+That global switch applies to all three pickers. To control each one separately, set the per-entity variable instead — `1` includes that entity's current, `0` excludes it, and leaving it unset falls back to the global:
+
+```tmux
+TMUX_FZF_SWITCH_CURRENT_PANE=1     # re-include the current pane in the pane tree
+TMUX_FZF_SWITCH_CURRENT_WINDOW=1   # re-include the current window in the window list
+TMUX_FZF_SWITCH_CURRENT_SESSION=1  # re-include the current session in the session list
+```
+
+A per-entity `0` overrides the global even when `TMUX_FZF_SWITCH_CURRENT=1`, so you can include some and exclude others — e.g. `TMUX_FZF_SWITCH_CURRENT=1` with `TMUX_FZF_SWITCH_CURRENT_SESSION=0` re-includes the current pane and window while keeping the session list free of the current session.
 
 When using the window listing script, it is possible to filter its output. This relies on the tmux filtering feature with a specific syntax for filters. For more information about this feature, check "FORMATS" section in the tmux manual.
 

@@ -85,4 +85,20 @@ export STUB_FZF_PICK_GREP='^\[cancel\]$'
 assert_eq "cancel exits clean" "0" "$?"
 assert_eq "cancel switches nothing" "" "$(grep 'switch-client' "$STUB_TMUX_LOG")"
 
+# 10. SWITCH_CURRENT_SESSION=1 (global unset): the per-entity override
+# re-includes the current session in the switch list
+unset STUB_FZF_PICK_GREP
+stub_fzf_pick "$SANDBOX/fzf-dump-s1" 1
+TMUX_FZF_SWITCH_CURRENT_SESSION=1 "$REPO_ROOT/scripts/session.sh" switch >/dev/null 2>&1
+assert_eq "SWITCH_CURRENT_SESSION=1 includes the current session" \
+$'dev/x: 2 windows (created Mon Jan  5 00:00:00 2026)\nwork: 1 window (created Tue Jan  6 00:00:00 2026)\nhome/x: 1 window (created Wed Jan  7 00:00:00 2026)\n[cancel]' \
+"$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-s1" | sed 1d)"
+
+# 11. SWITCH_CURRENT_SESSION=0 overrides the global: excluded even with global=1
+stub_fzf_pick "$SANDBOX/fzf-dump-s2" 1
+TMUX_FZF_SWITCH_CURRENT=1 TMUX_FZF_SWITCH_CURRENT_SESSION=0 "$REPO_ROOT/scripts/session.sh" switch >/dev/null 2>&1
+assert_eq "SWITCH_CURRENT_SESSION=0 overrides the global" \
+$'work: 1 window (created Tue Jan  6 00:00:00 2026)\nhome/x: 1 window (created Wed Jan  7 00:00:00 2026)\n[cancel]' \
+"$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-s2" | sed 1d)"
+
 finish "session.sh"

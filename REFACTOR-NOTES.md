@@ -192,6 +192,35 @@ live: with MRU off the marker sits on tmux's `{last}` pane and the cursor
 opens there; the suite adds `MRU=0 marks tmux's last pane` (the stub answers
 `STUB_LAST`). 10 cases / 190 checks green.
 
+## Sixth pass (per-entity SWITCH_CURRENT, 2026-12-17)
+
+`TMUX_FZF_SWITCH_CURRENT` was one global boolean: non-empty re-admitted the
+current pane, window and session to all three pickers; unset excluded all
+three. No way to include the current pane but not the current session.
+
+Added per-entity overrides `TMUX_FZF_SWITCH_CURRENT_PANE` / `_WINDOW` /
+`_SESSION`, resolved by one helper in `.envs` (`tmux_fzf_include_current`)
+that every picker shares: per-entity `1` includes that entity's current, `0`
+excludes it, unset/empty falls back to the global (non-empty includes —
+legacy, even `"0"`); nothing set excludes. A per-entity `0` overrides a
+global `1` — that is the point: mix include/exclude per picker.
+
+Wiring: `session.sh` and `window.sh` gate their current-item strip on the
+helper. `.pane-render` computes `excl_current` once in `compute_snapshot`
+via the helper; both awk sites (`render_tree`, `render_picks`) read it, so
+the pane path shares the same resolution. `session.sh` now computes
+`current_session` unconditionally — the `[current]` row splice needs it even
+when the current session stays listed. `render_flat` (kill/swap/break/resize)
+is untouched by design: it splices a `[current]` row, not `excl_current`, so
+the switch never applied there.
+
+Tests: window and session each get an include (`=1`, global unset) and an
+override (`=0` with global `1`) case. The pane tree renders byte-identically
+for included vs excluded in the fixture (the current pane's row is the same
+either way; only pickability differs), so the pane case is a parity smoke
+test (`_PANE=1` reproduces the global `=1` tree); the helper is verified
+directly and by the window/session cases. 10 cases / 195 checks.
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown

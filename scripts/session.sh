@@ -9,11 +9,13 @@ else
     sessions=$(tmux list-sessions -F "#S: $TMUX_FZF_SESSION_FORMAT")
 fi
 
-if [[ -z "$TMUX_FZF_SWITCH_CURRENT" ]]; then
-    # the default display format is "[session] …" — strip it in bash
-    current_session=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG)
-    current_session="${current_session#\[}"
-    current_session="${current_session%%]*}"
+# The default display format is "[session] …" — strip it in bash. Computed
+# unconditionally: the [current] row splice below needs it even when the
+# current session stays in the list.
+current_session=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG)
+current_session="${current_session#\[}"
+current_session="${current_session%%]*}"
+if [ "$(tmux_fzf_include_current "$TMUX_FZF_SWITCH_CURRENT_SESSION")" = "0" ]; then
     sessions=$(echo "$sessions" | grep -v "^$current_session: ")
 fi
 

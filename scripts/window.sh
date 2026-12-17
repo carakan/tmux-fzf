@@ -52,7 +52,7 @@ else
             target_origin="$current_window_origin${target_origin#\[current\]}"
         fi
     else
-        if [[ -z "$TMUX_FZF_SWITCH_CURRENT" ]]; then
+        if [ "$(tmux_fzf_include_current "$TMUX_FZF_SWITCH_CURRENT_WINDOW")" = "0" ]; then
             windows=$(echo "$windows" | grep -v "^$current_window")
         fi
         target_origin=$(printf "%s\n[cancel]" "$windows" | fzf "${fzf_header[@]}" "${TMUX_FZF_PREVIEW_OPTIONS[@]}")

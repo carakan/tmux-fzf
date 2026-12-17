@@ -148,6 +148,27 @@ ops:0.1
 ops:0.0
 [cancel]" "$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-3" | sed 1d | cut -d"$sep" -f1)"
 
+# TMUX_FZF_SWITCH_CURRENT_PANE=1 (global unset): the per-entity override
+# re-includes the current pane exactly like the global does (same tree).
+stub_fzf_pick "$SANDBOX/fzf-dump-3b"
+printf '%%1\n%%0\n%%2\n' > "$XDG_CACHE_HOME/tmux-fzf-pane-mru"
+TMUX_FZF_SWITCH_CURRENT_PANE=1 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
+assert_eq "SWITCH_CURRENT_PANE=1 re-includes the current pane" \
+"dev:2.2
+dev:2.2
+dev:2.0
+dev:2.1
+dev:2.3
+dev:2.3
+dev:2.3
+dev:2.3
+dev:2.3
+ops:0.1
+ops:0.1
+ops:0.1
+ops:0.0
+[cancel]" "$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-3b" | sed 1d | cut -d"$sep" -f1)"
+
 # tmux-agent-status sidecar: when its hook-written cache tracks a pane, the
 # exact state replaces our capture inference. ask and parked never come from
 # inference, so their glyphs prove the sidecar path; "done" on a pane whose

@@ -197,6 +197,16 @@ compute_snapshot() {
     # flight can swallow.
     source "$CURRENT_DIR/.envs"
     current_pane=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG '#S:#{window_index}.#{pane_index}')
+    # Whether the current pane is a pick target: per-entity override
+    # TMUX_FZF_SWITCH_CURRENT_PANE (1 include / 0 exclude) wins; else the
+    # global TMUX_FZF_SWITCH_CURRENT (non-empty includes); else excluded.
+    # excl_current=1 keeps it out of the pickable rows (its window still shows
+    # it read-only); 0 re-includes it as a normal row.
+    if [ "$(tmux_fzf_include_current "$TMUX_FZF_SWITCH_CURRENT_PANE")" = "1" ]; then
+        excl_current=0
+    else
+        excl_current=1
+    fi
     # tmux's own previously-active pane — {last}, what last-pane selects. The
     # fallback "previous panel" when the MRU log is off or empty and there is
     # no recency history to come from; empty when there is none.
@@ -421,7 +431,7 @@ render_tree() {
     spin_frame
     printf '%s\n' "$panes_raw" | awk -v sep="$sep" \
         -v mru_file="$mru_file" \
-        -v excl_current=$([[ -z "$TMUX_FZF_SWITCH_CURRENT" ]] && echo 1 || echo 0) \
+        -v excl_current=$excl_current \
         -v cur="$current_pane" \
         -v lastpane="${tmux_last:-}" \
         -v ps_file="$ps_tmp" \
@@ -603,7 +613,7 @@ render_picks() {
     spin_frame
     printf '%s\n' "$panes_raw" | awk -v sep="$sep" \
         -v mru_file="$mru_file" \
-        -v excl_current=$([[ -z "$TMUX_FZF_SWITCH_CURRENT" ]] && echo 1 || echo 0) \
+        -v excl_current=$excl_current \
         -v spin_frame="$spin_frame_now" \
         -v cur="$current_pane" "$awk_prelude$dir_shrink"'
     NF >= 8 {

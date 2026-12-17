@@ -71,4 +71,20 @@ export STUB_FZF_PICK_GREP='^\[cancel\]$'
 assert_eq "cancel exits clean" "0" "$?"
 assert_eq "cancel switches nothing" "" "$(grep 'switch-client' "$STUB_TMUX_LOG")"
 
+# 8. SWITCH_CURRENT_WINDOW=1 (global unset): the per-entity override
+# re-includes the current window in the switch list
+unset STUB_FZF_PICK_GREP
+stub_fzf_pick "$SANDBOX/fzf-dump-w1" 1
+TMUX_FZF_SWITCH_CURRENT_WINDOW=1 "$REPO_ROOT/scripts/window.sh" switch >/dev/null 2>&1
+assert_eq "SWITCH_CURRENT_WINDOW=1 includes the current window" \
+$'dev:0: zsh\ndev:1: htop\ndev:2: vim\nother:0: nano\n[cancel]' \
+"$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-w1" | sed 1d)"
+
+# 9. SWITCH_CURRENT_WINDOW=0 overrides the global: excluded even with global=1
+stub_fzf_pick "$SANDBOX/fzf-dump-w2" 1
+TMUX_FZF_SWITCH_CURRENT=1 TMUX_FZF_SWITCH_CURRENT_WINDOW=0 "$REPO_ROOT/scripts/window.sh" switch >/dev/null 2>&1
+assert_eq "SWITCH_CURRENT_WINDOW=0 overrides the global" \
+$'dev:0: zsh\ndev:1: htop\nother:0: nano\n[cancel]' \
+"$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-w2" | sed 1d)"
+
 finish "window.sh"

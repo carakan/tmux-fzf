@@ -104,6 +104,21 @@ export TMUX_FZF_SPINNER_CHARS
 TMUX_FZF_CLIENT_ARG=""
 [ -n "$TMUX_FZF_CLIENT" ] && TMUX_FZF_CLIENT_ARG="-c $TMUX_FZF_CLIENT"
 
+# Whether the current <entity> is a pick target: echoes 1 to include it, 0
+# to exclude. $1 is the per-entity override (TMUX_FZF_SWITCH_CURRENT_PANE /
+# _WINDOW / _SESSION) — "0" excludes that entity, any other non-empty value
+# includes it, and empty/unset falls through to the global
+# TMUX_FZF_SWITCH_CURRENT (non-empty includes every entity; legacy, even "0").
+# With nothing set the current is excluded — the default.
+tmux_fzf_include_current() {
+    if [ -n "$1" ]; then
+        [ "$1" = "0" ] && { echo 0; return; }
+        echo 1
+        return
+    fi
+    [ -n "$TMUX_FZF_SWITCH_CURRENT" ] && echo 1 || echo 0
+}
+
 # Unset temporary variables and functions.
 unset \
   current_dir \
