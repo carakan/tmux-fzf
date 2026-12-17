@@ -195,6 +195,7 @@ Sessions show aggregate counts (`⣽ 1 ✓ 2 ❓ 1`, a space between each glyph 
 | --- | --- | --- |
 | `TMUX_FZF_PANE_REFRESH` | `2` | seconds between two live refreshes of the pane board; `0` freezes it |
 | `TMUX_FZF_PANE_SPINNER` | `0.1` | the spinner's frame rate — seconds between two frames (fractional values allowed, `0.05` = 20 fps); `0` freezes the spinner |
+| `TMUX_FZF_SPINNER_CHARS` | `⣽ ⣾ ⣻ ⣟ ⣏ ⣧ ⣦ ⣤` | the braille frames the spinner cycles through, space-separated; the same set feeds fzf's own loading indicator (fzf ≥ 0.76) |
 
 The current pane is never a pick target — you cannot re-pick yourself — but its window still shows it **read-only** next to the window name: a green `●` with the pane's command and state (`2 dotfiles ● omp ⣽`), so you always see where you are and whether your agent is busy or done. When the current pane is the only pane in its window, the window line carries it inline instead (`1 SD-blog ─ claude ⣽ · ~/d/p/tmux-fzf`). With `TMUX_FZF_SWITCH_CURRENT=1` the pane becomes a normal row and the annotation disappears.
 
@@ -388,6 +389,71 @@ bind-key a run-shell -b "TMUX_FZF_CLIENT='#{client_tty}' ~/.tmux/plugins/tmux-fz
 ```
 
 If `$TMUX_FZF_CLIENT` is unset, the behavior is unchanged (most recently active client).
+
+# Environment variables
+
+Every knob is a plain environment variable read when the picker runs. Set them
+in tmux's **global** environment so the detached `run-shell` children inherit
+them:
+
+```tmux
+set-environment -g TMUX_FZF_MRU 0
+```
+
+or `export` them in the shell before calling a script directly. tmux *options*
+are deliberately not used — reading those is slow (see the [FAQ](#faq)).
+
+## Variables you set
+
+| variable | default | meaning |
+| --- | --- | --- |
+| `TMUX_FZF_DIR` | `~/.tmux/plugins/tmux-fzf` | Where the plugin lives. `main.tmux` re-exports it into the tmux global environment, so `#{TMUX_FZF_DIR}` also resolves inside your own `bind-key`/`run-shell` lines. Set it *before* the plugin is sourced if you keep it elsewhere. |
+| `TMUX_FZF_LAUNCH_KEY` | `F` | The key that opens the picker. Read once when the plugin is sourced — set it **before** the line that loads tmux-fzf, not after. |
+| `TMUX_FZF_ORDER` | `copy-mode\|session\|window\|pane\|command\|keybinding\|clipboard\|process` | Pipe-separated menu entries and their order. Delete an entry to disable that feature entirely (e.g. drop `clipboard` and `process`). `copy-mode` only appears while you are in copy mode. |
+| `TMUX_FZF_MENU` | *(unset)* | Your own menu. When non-empty, a `menu` entry is added to the picker; its contents are a `label` / `command` list (see [User Menu](#user-menu) and [Alternative format](#alternative-format-for-tmux_fzf_menu)). |
+| `TMUX_FZF_MENU_POPUP` | *(unset)* | `1` shows the custom menu in a centered popup instead of a picker list (see [Menu Popup](#menu-popup)). |
+| `TMUX_FZF_MENU_POPUP_WIDTH` | `50%` | Popup width when `TMUX_FZF_MENU_POPUP=1`. |
+| `TMUX_FZF_MENU_POPUP_HEIGHT` | `50%` | Popup height when `TMUX_FZF_MENU_POPUP=1`. |
+| `TMUX_FZF_MRU` | `1` | Hierarchical most-recently-used ordering and recording. `0` restores plain list order, stops recording, and the previous-panel marker falls back to tmux's `{last}` pane (see [MRU pane ordering](#mru-pane-ordering)). |
+| `TMUX_FZF_PREVIEW` | `1` | `1` adds the plugin's `--preview` command to every picker; `0` removes it so a `--preview` of your own in `FZF_DEFAULT_OPTS` applies untouched (see [Preview](#preview)). |
+| `TMUX_FZF_PANE_FORMAT` | *(tmux native)* | tmux format string for each pane's detail line. Keep the command first — the tree strips a leading `command · ` prefix for the name slot (see [Format](#format)). |
+| `TMUX_FZF_WINDOW_FORMAT` | *(tmux native)* | tmux format string for window lines (see [Format](#format)). |
+| `TMUX_FZF_SESSION_FORMAT` | *(tmux native)* | tmux format string for session lines (see [Format](#format)). |
+| `TMUX_FZF_PANE_PATH_STYLE` | `fish` | How `#{pane_current_path}` is rendered in pane lines: `fish` (middle-shrunk), `full` (whole path), or `basename` (last component only). Any other value falls back to `fish`. |
+| `TMUX_FZF_PANE_REFRESH` | `2` | Seconds between live refreshes of the pane board; `0` freezes it. |
+| `TMUX_FZF_PANE_SPINNER` | `0.1` | Seconds between spinner frames (fractional allowed, `0.05` = 20 fps); `0` freezes the spinner. |
+| `TMUX_FZF_SPINNER_CHARS` | `⣽ ⣾ ⣻ ⣟ ⣏ ⣧ ⣦ ⣤` | The braille frames the spinner cycles through, space-separated. The same set feeds fzf's own loading indicator (fzf ≥ 0.76), so the tree and the spinner speak one language. |
+| `TMUX_FZF_WINDOW_FILTER` | *(none)* | A tmux format filter applied to the window list before it is shown (see [Filter](#filter)). |
+| `TMUX_FZF_SWITCH_CURRENT` | *(unset)* | Non-empty re-admits the current pane, window **and** session to their pickers (see [Filter](#filter)). |
+| `TMUX_FZF_SWITCH_CURRENT_PANE` | *(→ global)* | Per-entity override: `1` re-includes the current pane, `0` excludes it, unset falls back to `TMUX_FZF_SWITCH_CURRENT`. A `0` here overrides a global `1`. |
+| `TMUX_FZF_SWITCH_CURRENT_WINDOW` | *(→ global)* | Per-entity override for the window list. Same `1` / `0` / unset semantics. |
+| `TMUX_FZF_SWITCH_CURRENT_SESSION` | *(→ global)* | Per-entity override for the session list. Same `1` / `0` / unset semantics. |
+
+## Variables the plugin sets for you
+
+`main.tmux` and `main.sh` hand client context to the pickers and `.envs`
+derives the rest — you should not need to set these:
+
+| variable | source | meaning |
+| --- | --- | --- |
+| `TMUX_FZF_CLIENT` | `#{client_tty}` | The client that pressed the key; pins client-dependent commands so `switch` acts on the right screen (see [Multiple Attached Clients](#multiple-attached-clients)). |
+| `TMUX_FZF_CLIENT_WIDTH` / `TMUX_FZF_CLIENT_HEIGHT` | `#{client_width}` / `#{client_height}` | Client geometry. When **either** is below 140 columns or 30 rows the picker switches to the compact (phone) layout (see [Mobile and narrow clients](#mobile-and-narrow-clients)). |
+| `TMUX_FZF_CLIENT_ARG` | derived | `-c $TMUX_FZF_CLIENT`, or empty when no client is pinned. |
+| `TMUX_FZF_PREVIEW_OPTIONS` / `TMUX_FZF_PREVIEW_SESSION_OPTIONS` | derived | Arrays carrying the preview command; empty when `TMUX_FZF_PREVIEW=0`. |
+| `TMUX_FZF_COMPACT` | derived | `1` when the compact layout is active. |
+| `TMUX_FZF_POPUP_WIDTH` | fixed `62` | Desktop popup width in percent; the height is left to fzf. |
+| `TMUX_FZF_PANE_CACHE` | `mktemp -d` | Per-invocation cache directory for the pane tree. |
+
+## Deprecated and removed
+
+No longer read by any script — listed so old configs don't confuse you:
+
+| variable | status |
+| --- | --- |
+| `TMUX_FZF_OPTIONS` | The old fzf-options knob. Replaced by your own `FZF_DEFAULT_OPTS` — see [Migrating from `TMUX_FZF_OPTIONS`](#migrating-from-tmux_fzf_options). |
+| `TMUX_FZF_BIN` | The old fzf-binary path. fzf is resolved from `PATH`; nothing reads this. |
+| `TMUX_FZF_PREVIEW_FOLLOW` | Preview following is now hardcoded via `FZF_DEFAULT_OPTS --preview-window :follow`; nothing reads this. |
+| `TMUX_FZF_POPUP_PINNED` | Removed — nothing ever read it. |
 
 # FAQ
 

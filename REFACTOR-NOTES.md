@@ -221,6 +221,18 @@ either way; only pickability differs), so the pane case is a parity smoke
 test (`_PANE=1` reproduces the global `=1` tree); the helper is verified
 directly and by the window/session cases. 10 cases / 195 checks.
 
+## Documentation (env var reference, 2026-12-17)
+
+README gained a consolidated **Environment variables** section: a detailed
+table of every user-configurable knob — including `TMUX_FZF_SPINNER_CHARS`,
+previously undocumented — plus the plugin-set internals and the deprecated
+ones (`OPTIONS`, `BIN`, `PREVIEW_FOLLOW`, `POPUP_PINNED`). `SPINNER_CHARS`
+was also added to the in-context pane-tree table. Docs only; the suite is
+unaffected (10 cases / 195 checks). The GFM tables were render-verified with
+marked: an escaped `\|` inside a code span is the literal pipe, an unescaped
+`|` splits the cell — so the ORDER default uses `\|` and its meaning spells
+"Pipe-separated" instead.
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown
