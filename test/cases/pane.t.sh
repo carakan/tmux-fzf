@@ -365,10 +365,14 @@ assert_contains "join board refreshes synchronously" "every(2):reload-sync(" "$A
 assert_contains "join rows carry a stable id for the reload" "<--id-nth=3>" "$ARGV19"
 
 # The animation: the busy glyph is a spinner frame, and the picker advances
-# it between two board refreshes (fzf >= 0.73 for the timer event).
+# it between two board refreshes (fzf >= 0.73 for the timer event). The tick
+# must stay fast — a lingering reload is superseded and the board freezes —
+# and fzf's own loading indicator is hidden so it cannot compete for reloads.
 assert_contains "the board animates between refreshes" "every(0.1):reload(" "$ARGV17"
-assert_contains "the tick keeps a reload in flight so the indicator animates" "every(0.1):reload(sleep" "$ARGV17"
-assert_contains "fzf animates its own loading indicator" "<--spinner=⣽⣾⣻⣟⣏⣧⣦⣤>" "$ARGV17"
+grep -q 'reload(sleep' <<< "$ARGV17" \
+    && { TESTS_FAIL=$((TESTS_FAIL+1)); echo "  FAIL the tick sleeps, starving the tree's spin"; } \
+    || { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   the tick reloads immediately so the tree animates"; }
+assert_contains "the textarea loading indicator is hidden" "<--no-spinner>" "$ARGV17"
 
 # A tick moves the spinner on: two ticks in a row show two different frames,
 # and the frame is always one of the eight.

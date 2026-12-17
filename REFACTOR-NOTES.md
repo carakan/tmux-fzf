@@ -135,34 +135,33 @@ Test-harness facts learned the hard way:
 - `head -1` on the tmux log grabs the setup calls (list-windows,
   display-message); assert the action with `tail -1` or `grep <subcmd>`.
 
-## Fourth pass (spinner lag fix, 2026-12-16)
+## Fourth pass (spinner lag, 2026-12-17)
 
-Reported: the pane switch picker's fzf loading indicator ("the spinner on the
-input") showed with lag/judder while typing, while the tree's busy glyphs
-(tick-driven, per pane) animated smoothly.
+Reported: the switch picker's fzf loading indicator ("spinner on the input")
+flashed/lagged while typing, while the tree's per-pane busy glyphs animated
+smoothly.
 
-Root cause (verified against the live fzf 0.76.0):
-- fzf's `--spinner` is a *streaming input indicator* (man page) — it animates
-  only while a reload is in flight, at ~9 fps.
-- The switcher's tick reload finished in ~20ms (cached-list read + one
-  substitution). At 9fps a 20ms reload draws 0–1 frames, so the indicator
-  appeared as isolated single-frame flashes instead of an animation — that
-  reads as lag.
-- The tree's busy glyphs are smooth because their frames are *content*: every
-  tick re-emits the list with the next glyph, so the animation rides the real
-  redraws, not fzf's animation timer.
+Root cause (live fzf 0.76.0): `--spinner` is a *streaming input indicator* —
+it animates only while a reload is in flight, at ~9fps. The tick reload
+finishes in ~20ms, so it draws 0–1 frames: isolated flashes, read as lag. The
+tree glyphs are smooth because their frames are *content* — every tick
+re-emits the list with the next glyph, riding the real redraws.
 
-Fix: keep a reload continuously in flight — the tick binding now sleeps 80% of
-the spin interval before re-emitting the cached list, so fzf always has a
-reload in flight and the indicator animates smoothly between board refreshes:
-`every(0.1):reload(sleep 0.08; .pane-render tick {q})`. Verified live
-(user-confirmed): the indicator animates continuously — 12/12 samples idle
-and while typing — and list updates stay immediate.
+First attempt: sleep-fill the tick (`sleep 0.08; … tick`) to keep a reload in
+flight. It smoothed the indicator but froze the tree in `--tmux` popup mode —
+the sleep-filled reload spans the whole 0.1s interval, so fzf supersedes it
+with the next tick before it completes, and the tick that re-emits the tree
+barely runs (spin counter stuck at 1). Inline fzf did not show this; only the
+popup/proxy path does.
 
-The user's global fzf config themes the spinner (`spinner:#568ea3`), so the
-goal was to make it animate, not hide it. The config's performance philosophy
-(avoid synchronous per-keystroke stalls, prefer async/bg) is consistent with
-this fix, which keeps the animation reload async.
+Final fix: hide the indicator, keep the tick fast. The picker passes
+`--no-spinner` (fzf >= 0.76) and the tick is a bare
+`every(0.1):reload(.pane-render tick {q})` again. The tree's busy glyphs are
+the spinner; they advance every tick with no in-flight reload needed. Verified
+live (spin counter cycles each tick in the popup picker) and the suite is
+green. The user's global config themes their own pickers' spinner
+(`spinner:#568ea3`) — untouched; only this picker hides its indicator, because
+fzf's in-flight indicator and the tree glyph compete for one reload slot.
 
 ## Empirical facts (verified, do not re-derive)
 
