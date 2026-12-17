@@ -60,6 +60,14 @@ spin_secs="${TMUX_FZF_PANE_SPINNER:-0.1}"
 spin_on=1
 [[ "$spin_secs" =~ ^0+(\.0+)?$ ]] && spin_on=0
 
+# fzf's loading indicator only animates while a reload is in flight, and a
+# bare tick finishes in milliseconds — too short for one animation frame —
+# so the indicator flashes single frames instead of spinning. Sleeping most
+# of the interval keeps a reload continuously in flight: the indicator then
+# animates smoothly. The 80% leaves headroom for the render itself, so
+# consecutive frames do not pile up.
+tick_delay=$(awk -v s="$spin_secs" 'BEGIN { printf "%.2f", s * 0.8 }')
+
 if [[ -z "$1" ]]; then
     action=$(printf "switch\nbreak\njoin\nswap\nlayout\nkill\nresize\n[cancel]" | fzf --header 'Select an action.')
 else
@@ -145,9 +153,10 @@ else
             fi
             # The animation: one frame of the busy spinner between two board
             # refreshes. It reads the cached list and moves the spinner, so it
-            # costs no tmux call.
+            # costs no tmux call. The sleep keeps a reload in flight long
+            # enough for fzf's loading indicator to animate, not just flash.
             if (( have_timer )) && (( spin_on )); then
-                binds+=(--bind "every($spin_secs):reload($render_cmd tick {q})")
+                binds+=(--bind "every($spin_secs):reload(sleep $tick_delay; $render_cmd tick {q})")
             fi
         elif (( have_identity )) && (( have_timer )) && (( refresh_secs > 0 )); then
             binds+=(--bind "every($refresh_secs):reload-sync($render_cmd refresh {q})")

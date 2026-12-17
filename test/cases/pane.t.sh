@@ -367,6 +367,7 @@ assert_contains "join rows carry a stable id for the reload" "<--id-nth=3>" "$AR
 # The animation: the busy glyph is a spinner frame, and the picker advances
 # it between two board refreshes (fzf >= 0.73 for the timer event).
 assert_contains "the board animates between refreshes" "every(0.1):reload(" "$ARGV17"
+assert_contains "the tick keeps a reload in flight so the indicator animates" "every(0.1):reload(sleep" "$ARGV17"
 assert_contains "fzf animates its own loading indicator" "<--spinner=⣽⣾⣻⣟⣏⣧⣦⣤>" "$ARGV17"
 
 # A tick moves the spinner on: two ticks in a row show two different frames,

@@ -135,6 +135,35 @@ Test-harness facts learned the hard way:
 - `head -1` on the tmux log grabs the setup calls (list-windows,
   display-message); assert the action with `tail -1` or `grep <subcmd>`.
 
+## Fourth pass (spinner lag fix, 2026-12-16)
+
+Reported: the pane switch picker's fzf loading indicator ("the spinner on the
+input") showed with lag/judder while typing, while the tree's busy glyphs
+(tick-driven, per pane) animated smoothly.
+
+Root cause (verified against the live fzf 0.76.0):
+- fzf's `--spinner` is a *streaming input indicator* (man page) — it animates
+  only while a reload is in flight, at ~9 fps.
+- The switcher's tick reload finished in ~20ms (cached-list read + one
+  substitution). At 9fps a 20ms reload draws 0–1 frames, so the indicator
+  appeared as isolated single-frame flashes instead of an animation — that
+  reads as lag.
+- The tree's busy glyphs are smooth because their frames are *content*: every
+  tick re-emits the list with the next glyph, so the animation rides the real
+  redraws, not fzf's animation timer.
+
+Fix: keep a reload continuously in flight — the tick binding now sleeps 80% of
+the spin interval before re-emitting the cached list, so fzf always has a
+reload in flight and the indicator animates smoothly between board refreshes:
+`every(0.1):reload(sleep 0.08; .pane-render tick {q})`. Verified live
+(user-confirmed): the indicator animates continuously — 12/12 samples idle
+and while typing — and list updates stay immediate.
+
+The user's global fzf config themes the spinner (`spinner:#568ea3`), so the
+goal was to make it animate, not hide it. The config's performance philosophy
+(avoid synchronous per-keystroke stalls, prefer async/bg) is consistent with
+this fix, which keeps the animation reload async.
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown
