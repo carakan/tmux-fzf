@@ -52,10 +52,14 @@ printf '%s\n' "\$*" >> "\${STUB_TMUX_LOG:-/dev/null}"
 case "\$1" in
   -V) echo "tmux 3.5a" ;;
   display-message)
-      case "\$3" in
-        *zoomed_flag*) echo 0 ;;
-        '#S:#{window_index}.#{pane_index}') echo "\${STUB_CURRENT:-dev:2.1}" ;;
-        *) echo "\${STUB_CURRENT:-dev:2.1}: vim" ;;
+      case "\$*" in
+        *"{last}"*) echo "\${STUB_LAST:-%2}" ;;
+        *)
+          case "\$3" in
+            *zoomed_flag*) echo 0 ;;
+            '#S:#{window_index}.#{pane_index}') echo "\${STUB_CURRENT:-dev:2.1}" ;;
+            *) echo "\${STUB_CURRENT:-dev:2.1}: vim" ;;
+          esac ;;
       esac ;;
   list-panes)
       if [ "\$4" = '#{pane_id}' ]; then

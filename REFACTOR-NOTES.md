@@ -163,6 +163,35 @@ green. The user's global config themes their own pickers' spinner
 (`spinner:#568ea3`) — untouched; only this picker hides its indicator, because
 fzf's in-flight indicator and the tree glyph compete for one reload slot.
 
+## Fifth pass (previous panel marker, 2026-12-17)
+
+The switch picker marks "the pane you came from" — the pane Enter returns
+to — and opens the cursor on it. The marker used to be a bold-blue return
+arrow (U+21A9) derived only from the MRU log, so `TMUX_FZF_MRU=0` (recording
+becomes a no-op, rank stays empty) lost the marker entirely.
+
+Two changes:
+
+1. **Restyle**: bold-blue U+21A9 → bold-yellow left arrow (U+F060,
+   `nf-fa-arrow_left`). In awk it is written as UTF-8 octal escapes
+   (`mark_g = "\357\201\240"`): a literal PUA character does not survive some
+   edit paths, and the awk program is a single-quoted bash string that cannot
+   contain `'`.
+
+2. **MRU-independent fallback**: `compute_snapshot` now also queries tmux's
+   own previously-active pane — `tmux display-message -p -t '{last}'
+   '#{pane_id}'` (what `last-pane` selects) — and passes it to awk as
+   `lastpane`. When MRU recency yields no `lastid` (log off or empty) the
+   `END` block falls back to it, guarded to a real pickable row
+   (`lastpane in b`) that is not the current pane (`lastpane != id_of[cur]`).
+   MRU still wins when recency exists.
+
+The marker is baked into the cached tree at render time, so it persists
+across ticks for free (`render_tick` only substitutes spin frames). Verified
+live: with MRU off the marker sits on tmux's `{last}` pane and the cursor
+opens there; the suite adds `MRU=0 marks tmux's last pane` (the stub answers
+`STUB_LAST`). 10 cases / 190 checks green.
+
 ## Empirical facts (verified, do not re-derive)
 
 - **`command-prompt` takes `-t target-client`, NOT `-c`** (`-c` → "unknown
@@ -182,6 +211,14 @@ fzf's in-flight indicator and the tree glyph compete for one reload slot.
 - fzf: `--with-nth` transforms before `--nth`; `--id-nth` indexes original
   fields; `reload` drops multi-select marks, `reload-sync` preserves them;
   `{}` in preview = the original line.
+- **tmux `{last}` is a valid target specifier** — `display-message -p -t
+  '{last}' '#{pane_id}'` returns the previously-active pane's id, with or
+  without `-c <client>`. `#{pane_last_id}` / `#{window_last_id}` are NOT
+  format vars (empty).
+- **The `.pane-render` awk program is a single-quoted bash string** — any
+  `'` inside it (even in a comment) ends the string early and bash then
+  parses awk source. Write glyphs as octal escapes (`\357\201\240`), never
+  literal apostrophes.
 
 ## Deliberately NOT changing (decided, don't re-litigate)
 

@@ -197,6 +197,10 @@ compute_snapshot() {
     # flight can swallow.
     source "$CURRENT_DIR/.envs"
     current_pane=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG '#S:#{window_index}.#{pane_index}')
+    # tmux's own previously-active pane — {last}, what last-pane selects. The
+    # fallback "previous panel" when the MRU log is off or empty and there is
+    # no recency history to come from; empty when there is none.
+    tmux_last=$(tmux display-message -p $TMUX_FZF_CLIENT_ARG -t '{last}' '#{pane_id}' 2>/dev/null)
     if [ "${TMUX_FZF_MRU:-1}" != "0" ] && [ -x "$CURRENT_DIR/mru.sh" ]; then
         mru_file="$("$CURRENT_DIR/mru.sh" file)"
     fi
@@ -404,9 +408,11 @@ render_flat() {
 # for the pickable rows.
 #
 # The pane you came from - the most recently used pane that is not the
-# current one - is marked with ↩, and its row index is written to
-# mark_file: the picker opens with the cursor on it, so Enter goes back where
-# you were (tmux's last-pane, in a tree).
+# current one - is marked with a yellow arrow, and its row index is written
+# to mark_file: the picker opens with the cursor on it, so Enter goes back
+# where you were (tmux's last-pane, in a tree). With the MRU log off or empty
+# there is no recency history, so the marker falls back to tmux's own
+# previously-active pane ({last}) — the same pane last-pane would select.
 render_tree() {
     # the marked row's index: the picker opens with the cursor on it. A
     # missing cache dir means the picker is gone — there is nothing to mark.
@@ -417,6 +423,7 @@ render_tree() {
         -v mru_file="$mru_file" \
         -v excl_current=$([[ -z "$TMUX_FZF_SWITCH_CURRENT" ]] && echo 1 || echo 0) \
         -v cur="$current_pane" \
+        -v lastpane="${tmux_last:-}" \
         -v ps_file="$ps_tmp" \
         -v spin_frame="$spin_frame_now" \
         -v mark_file="$mark_file" "$awk_prelude$dir_shrink"'
@@ -440,7 +447,7 @@ render_tree() {
             }
             close(ps_file)
         }
-        mark_c = ESC "[1;34m"; mark_g = "↩"
+        mark_c = ESC "[1;33m"; mark_g = "\357\201\240"
         mark_seq = mark_c mark_g rst
     }
     NF >= 8 {
@@ -474,8 +481,8 @@ render_tree() {
         b[id] = cmd (g != "" ? " " g : "") " " dim "· " tail rst
         pn[id] = r; pt[id] = tgt; pw[id] = wk
         # the pane you came from: the most recently used pane that is not the
-        # current one. Only panes the MRU log knows count — a pane nobody
-        # ever switched to has no history to come from.
+        # current one. The MRU log ranks recency; when it is off or empty the
+        # END block falls back to the tmux last-pane ({last}) instead.
         if (id in rank && tgt != cur && (!(id in lastseen) || r < lastr)) { lastseen[id] = 1; lastid = id; lastr = r }
         # subprocess listing starts at the agent PROCESS when detection found
         # one: the agent is the pane headline already, its workers are the
@@ -531,6 +538,11 @@ render_tree() {
         if (total > 3) emit(tgt sep indent "    " dim "└ +" total - 3 " subprocesses" rst sep id_of[tgt])
     }
     END {
+        # No MRU recency for the previous pane (log off or empty): fall back
+        # to the tmux last-pane ({last}) — the one Enter would select.
+        # It must be a real pickable row and not the current pane itself.
+        if (lastid == "" && lastpane != "" && (lastpane in b) && lastpane != id_of[cur])
+            lastid = lastpane
         # the marked pane carries its marker in the body, so the row that
         # shows it is the row the cursor belongs on
         if (lastid != "") b[lastid] = mark_c mark_g rst " " b[lastid]

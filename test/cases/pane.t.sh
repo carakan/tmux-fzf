@@ -67,7 +67,7 @@ assert_contains "running agent pane carries spinner" "claude $(printf '\033[1;33
 assert_contains "idle agent pane carries check" "claude $(printf '\033[32m✓\033[0m')" "$STDIN"
 # the pane you came from (the most recently used pane that is not the current
 # one) is marked, so the merge marker is followed by the marker, not the pane
-assert_contains "single-pane window merged with its pane" "$(printf '\033[2m ─ \033[0m\033[1;34m↩\033[0m htop')" "$STDIN"
+assert_contains "single-pane window merged with its pane" "$(printf '\033[2m ─ \033[0m\033[1;33m\357\201\240\033[0m htop')" "$STDIN"
 line=$(printf '%s\n' "$STDIN" | grep 'htop')
 [[ "$line" != *"⣽"* && "$line" != *"✓"* ]] \
     && { TESTS_PASS=$((TESTS_PASS+1)); echo "  ok   non-agent pane has no state glyph"; } \
@@ -122,6 +122,10 @@ ops:0.1
 ops:0.1
 ops:0.0
 [cancel]" "$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-2" | sed 1d | cut -d"$sep" -f1)"
+
+# MRU off: no recency history, but tmux's own {last} still names the
+# previous pane — the marker falls back to it, so Enter still goes back.
+assert_contains "MRU=0 marks tmux's last pane" "$(printf '\033[1;33m\357\201\240\033[0m htop')" "$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-2" | sed 1d)"
 
 # TMUX_FZF_SWITCH_CURRENT: the current pane re-enters by its own rank (w1 is
 # the oldest ranked pane, so it lands after w0)
@@ -314,7 +318,7 @@ stub_fzf_pick "$SANDBOX/fzf-dump-17"
 "$PWD/scripts/pane.sh" switch >/dev/null 2>&1
 ARGV17=$(sed -n '/== ARGV/,/== ENV/p' "$SANDBOX/fzf-dump-17")
 STDIN17=$(sed -n '/== STDIN/,$p' "$SANDBOX/fzf-dump-17" | sed 1d)
-assert_contains "last pane marked in the tree" "$(printf '\033[1;34m↩\033[0m htop')" "$STDIN17"
+assert_contains "last pane marked in the tree" "$(printf '\033[1;33m\357\201\240\033[0m htop')" "$STDIN17"
 assert_contains "cursor opens on the marked row" "<start:pos(2)>" "$ARGV17"
 assert_contains "typing swaps in the pickable rows" "change:reload(" "$ARGV17"
 assert_contains "the board refreshes on its own" "every(2):reload(" "$ARGV17"
